@@ -349,8 +349,11 @@ pub fn build_and_execute_production_phase(
         operation_id,
         purpose,
     )?;
-    let registry = PhaseHandlerRegistry::production();
-    let report = execute_scheduled_phase_plan(ctx, &registry, &plan)?;
+    let report = execute_scheduled_phase_plan(
+        ctx,
+        &VerifiedRuntimeAssembly::production().phase_handlers,
+        &plan,
+    )?;
     Ok((plan, report))
 }
 
@@ -980,21 +983,22 @@ impl FeaturePhaseHandler for ConversationSyncPhaseHandler {
 
 /// UI/CLI preflight view of the same handlers launch uses. The preview receipt is display-only,
 /// so failing requirements are reported in the receipts instead of aborting the preview.
-pub fn execute_preflight_via_microkernel_scheduler(
+    pub fn execute_preflight_via_microkernel_scheduler(
     store: &StateStore,
     config: &Config,
     target: LaunchTarget,
     preview_audit: &Value,
     now_secs: f64,
 ) -> Result<PhaseExecutionReport> {
-    let catalog = CatalogRegistry::production();
+    let assembly = VerifiedRuntimeAssembly::production();
+    let catalog = assembly.catalog();
     let (manifest, client) = agent_watch_core::agent_registry::require_manifest_for_target(target)?;
     let (slot, archive, _) =
         slot_passport_store::resolve_launch_slot_and_archive_strict(store, target, None)?;
     let ctx = PhaseExecutionContext {
         store,
         catalog,
-        account_adapters: &AccountAdapterRegistry::production(),
+        account_adapters: &assembly.account_adapters,
         config,
         launch_target: Some(target),
         target_slot: slot.as_deref(),
@@ -1020,43 +1024,175 @@ pub fn execute_preflight_via_microkernel_scheduler(
     Ok(report)
 }
 
-/// Validated, immutable production runtime assembly ensuring CLI, daemon, and tests share
-/// one exact verified binding set across both axes (R67).
+/// Per-axis binding health summary computed without panicking (R85):
+/// missing bindings block ONLY operations that actually depend on the missing feature or agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssemblyBindingHealth {
+    pub missing_feature_handlers: BTreeSet<String>,
+    pub missing_account_adapters: BTreeSet<String>,
+    pub missing_conversation_adapters: BTreeSet<String>,
+    pub missing_switch_adapters: BTreeSet<String>,
+}
+
+impl AssemblyBindingHealth {
+    pub fn is_complete(&self) -> bool {
+        self.missing_feature_handlers.is_empty()
+            && self.missing_account_adapters.is_empty()
+            && self.missing_conversation_adapters.is_empty()
+            && self.missing_switch_adapters.is_empty()
+    }
+}
+
+/// Shared, non-panicking two-axis runtime assembly ensuring CLI, daemon, and tests share
+/// one exact binding set while isolating missing single-feature/single-agent bindings (R67, R85).
 pub struct VerifiedRuntimeAssembly {
-    pub catalog: &'static CatalogRegistry,
+    pub catalog: std::sync::Arc<CatalogRegistry>,
     pub account_adapters: AccountAdapterRegistry,
     pub conversation_adapters: crate::conversation_sync::ConversationAdapterRegistry,
     pub phase_handlers: PhaseHandlerRegistry,
+    pub binding_health: AssemblyBindingHealth,
 }
 
 impl VerifiedRuntimeAssembly {
+    pub fn catalog(&self) -> &CatalogRegistry {
+        &self.catalog
+    }
+
+    pub fn assemble_isolated(
+        catalog: std::sync::Arc<CatalogRegistry>,
+        account_adapters: AccountAdapterRegistry,
+        conversation_adapters: crate::conversation_sync::ConversationAdapterRegistry,
+        phase_handlers: PhaseHandlerRegistry,
+        registered_switch_agents: Option<&BTreeSet<String>>,
+    ) -> Self {
+        let binding_health = compute_assembly_binding_health(
+            &catalog,
+            &account_adapters,
+            &conversation_adapters,
+            &phase_handlers,
+            registered_switch_agents,
+        );
+        Self {
+            catalog,
+            account_adapters,
+            conversation_adapters,
+            phase_handlers,
+            binding_health,
+        }
+    }
+
     pub fn build_production() -> Result<Self> {
-        let catalog = CatalogRegistry::production();
+        let catalog = std::sync::Arc::new(CatalogRegistry::production().clone());
         let account_adapters = AccountAdapterRegistry::production();
         let conversation_adapters =
             crate::conversation_sync::ConversationAdapterRegistry::production();
         let phase_handlers = PhaseHandlerRegistry::production();
         verify_two_axis_runtime_assembly(
-            catalog,
+            &catalog,
             &account_adapters,
             &conversation_adapters,
             &phase_handlers,
         )?;
-        Ok(Self {
+        Ok(Self::assemble_isolated(
             catalog,
             account_adapters,
             conversation_adapters,
             phase_handlers,
-        })
+            None,
+        ))
+    }
+
+    pub fn production_arc() -> std::sync::Arc<Self> {
+        static PRODUCTION_ASSEMBLY: std::sync::OnceLock<std::sync::Arc<VerifiedRuntimeAssembly>> =
+            std::sync::OnceLock::new();
+        PRODUCTION_ASSEMBLY
+            .get_or_init(|| {
+                let catalog = std::sync::Arc::new(CatalogRegistry::production().clone());
+                std::sync::Arc::new(Self::assemble_isolated(
+                    catalog,
+                    AccountAdapterRegistry::production(),
+                    crate::conversation_sync::ConversationAdapterRegistry::production(),
+                    PhaseHandlerRegistry::production(),
+                    None,
+                ))
+            })
+            .clone()
     }
 
     pub fn production() -> &'static Self {
-        static PRODUCTION_ASSEMBLY: std::sync::OnceLock<VerifiedRuntimeAssembly> =
+        static PRODUCTION_REF: std::sync::OnceLock<&'static VerifiedRuntimeAssembly> =
             std::sync::OnceLock::new();
-        PRODUCTION_ASSEMBLY.get_or_init(|| {
-            Self::build_production().expect("production two-axis runtime assembly must be valid")
+        PRODUCTION_REF.get_or_init(|| {
+            let arc = Self::production_arc();
+            Box::leak(Box::new(Self {
+                catalog: arc.catalog.clone(),
+                account_adapters: AccountAdapterRegistry::production(),
+                conversation_adapters:
+                    crate::conversation_sync::ConversationAdapterRegistry::production(),
+                phase_handlers: PhaseHandlerRegistry::production(),
+                binding_health: arc.binding_health.clone(),
+            }))
         })
     }
+}
+
+pub fn compute_assembly_binding_health(
+    catalog: &CatalogRegistry,
+    account_adapters: &AccountAdapterRegistry,
+    conversation_adapters: &crate::conversation_sync::ConversationAdapterRegistry,
+    phase_handlers: &PhaseHandlerRegistry,
+    registered_switch_agents: Option<&BTreeSet<String>>,
+) -> AssemblyBindingHealth {
+    let mut health = AssemblyBindingHealth::default();
+    let executable_phases = [
+        LifecyclePhase::Preflight,
+        LifecyclePhase::Launch,
+        LifecyclePhase::Runtime,
+        LifecyclePhase::Switch,
+        LifecyclePhase::Anomaly,
+        LifecyclePhase::Recover,
+        LifecyclePhase::Retire,
+    ];
+    for feat in catalog.features() {
+        if feat.phases.iter().any(|p| executable_phases.contains(p))
+            && phase_handlers.get(feat.feature_id).is_none()
+        {
+            health
+                .missing_feature_handlers
+                .insert(feat.feature_id.to_owned());
+        }
+    }
+    for agent in catalog.agents() {
+        if agent.supports_accounts()
+            && agent.has_capability(
+                agent_watch_core::agent_registry::NativeCapability::AccountArchiveReadWrite,
+            )
+        {
+            if account_adapters.require(catalog, agent.id).is_err() {
+                health.missing_account_adapters.insert(agent.id.to_owned());
+            }
+            if let Some(switches) = registered_switch_agents {
+                if !switches.contains(agent.id) {
+                    health.missing_switch_adapters.insert(agent.id.to_owned());
+                }
+            }
+        }
+        if agent.supports_accounts()
+            && (agent.has_capability(
+                agent_watch_core::agent_registry::NativeCapability::ConversationListExport,
+            ) || agent.has_capability(
+                agent_watch_core::agent_registry::NativeCapability::ConversationImportView,
+            ) || agent.has_capability(
+                agent_watch_core::agent_registry::NativeCapability::ConversationImportContinue,
+            ))
+            && conversation_adapters.require(agent.id).is_err()
+        {
+            health
+                .missing_conversation_adapters
+                .insert(agent.id.to_owned());
+        }
+    }
+    health
 }
 
 /// Assembly-time two-axis completeness check across `CatalogRegistry`, `AccountAdapterRegistry`,

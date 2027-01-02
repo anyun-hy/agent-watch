@@ -353,6 +353,13 @@ pub struct OneShotSyncGrant {
     pub conversation_digests: BTreeMap<String, String>,
     pub policy_epoch: u64,
     pub relation_revision: u64,
+    /// Monotonic epoch bumped ONLY on direction-wide revoke/disable/freeze/archive change (R87).
+    #[serde(default)]
+    pub direction_epoch: u64,
+    /// Per-conversation revision snapshot at grant issuance so partial revocation of Conversation 1
+    /// never invalidates an unrelated `OneShotSyncGrant` for Conversation 2 (R87).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conversation_revisions: BTreeMap<String, u64>,
     pub trigger_mode: String,
     #[serde(default)]
     pub allow_degraded: bool,
@@ -424,6 +431,12 @@ pub struct ConversationSyncRelation {
     pub enabled: bool,
     pub frozen: bool,
     pub revision: u64,
+    /// Monotonic epoch bumped ONLY on direction-wide revoke/disable/freeze/archive/trigger-disable change (R87).
+    #[serde(default)]
+    pub direction_epoch: u64,
+    /// Per-conversation monotonic revision map bumped ONLY for conversations whose manual/auto scope changed (R87).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conversation_revisions: BTreeMap<String, u64>,
 }
 
 fn default_true_flag() -> bool {
@@ -528,6 +541,13 @@ impl ConversationSyncRelation {
             && self.auto_sync_after_switch
             && !self.is_auto_sync_paused_for_epoch(current_policy_epoch)
             && self.effective_auto_ids().contains(conv_id)
+    }
+
+    pub fn conversation_revision(&self, conv_id: &str) -> u64 {
+        self.conversation_revisions
+            .get(conv_id)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -895,6 +915,12 @@ pub struct SyncOperationLedgerEntry {
     pub pending_verification_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancellation_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_start_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_start_microseconds: Option<u32>,
     pub updated_at_ms: i64,
 }
 

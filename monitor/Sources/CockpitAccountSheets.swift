@@ -251,7 +251,7 @@ struct AgentSlotWorkspaceView: View {
     private var dynamicSelectedAgent: MatrixProjectedAgentMeta? {
         let key = rawTab.trimmingCharacters(in: .whitespacesAndNewlines)
         return store.policyMatrix.agents.first(where: {
-            $0.supports_accounts && $0.monitoredProduct == nil && $0.agent_id == key
+            $0.monitoredProduct == nil && $0.agent_id == key
         })
     }
 
@@ -327,29 +327,14 @@ struct AgentSlotWorkspaceView: View {
     }
 
     private func dynamicRegisteredAgentPanel(_ agent: MatrixProjectedAgentMeta) -> some View {
-        Surface(p) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "terminal")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(p.blue)
-                    Text(agent.display_name)
-                        .font(WatchTypography.title)
-                        .foregroundStyle(p.text)
-                    Spacer()
-                    Badge(text: agent.agent_id, color: p.secondary)
-                }
-                Divider()
-                AgentPrivilegeCheckboxPanel(
-                    agentId: agent.agent_id,
-                    store: store,
-                    monitor: monitor,
-                    p: p,
-                    compact: true,
-                    includeRiskActions: false
-                )
-            }
-        }
+        DynamicAgentAccountWorkspaceView(
+            agent: agent,
+            store: store,
+            monitor: monitor,
+            p: p,
+            onOpenConversationSync: { showConversationSyncSheet = true },
+            onFinishedSwitch: onFinishedSwitch
+        )
     }
 
     @ViewBuilder
@@ -4754,6 +4739,770 @@ struct ChatGPTTokenImportSheet: View {
             rawJSON = mergedText
         } else {
             errorText = tr("无法读取或解析所选 JSON 文件，请确认文件内容为合法 UTF-8 JSON。")
+        }
+    }
+}
+
+// MARK: - Generic Dynamic Registered Agent Account Workspace (R89)
+
+struct DynamicAgentAccountWorkspaceView: View {
+    let agent: MatrixProjectedAgentMeta
+    @ObservedObject var store: SwitcherStore
+    var monitor: MonitorStore? = nil
+    let p: Palette
+    var onOpenConversationSync: (() -> Void)? = nil
+    var onFinishedSwitch: (() -> Void)? = nil
+
+    @State private var loading = false
+    @State private var activeSlotAction: String? = nil
+    @State private var showSaveSheet = false
+    @State private var bindPassportSlot: DynamicAgentStoredSlotItem? = nil
+    @State private var confirmUnbindSlot: DynamicAgentStoredSlotItem? = nil
+    @State private var confirmClearLive = false
+
+    private var state: DynamicAgentAccountState? {
+        store.dynamicAgentAccounts[agent.agent_id]
+    }
+
+    private var supportsConversationFeature: Bool {
+        if let app = agent.feature_applicability["conversation_sync"] {
+            return app.status != "unsupported" && app.status != "not_applicable"
+        }
+        return false
+    }
+
+    var body: some View {
+        Surface(p) {
+            VStack(alignment: .leading, spacing: 14) {
+                headerRow
+
+                if let feedback = store.dynamicAgentFeedback[agent.agent_id], !feedback.isEmpty {
+                    let isErr = store.dynamicAgentFeedbackIsError[agent.agent_id] == true
+                    HStack(spacing: 8) {
+                        Image(systemName: isErr ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                            .foregroundStyle(isErr ? p.red : p.blue)
+                        Text(feedback)
+                            .font(WatchTypography.small)
+                            .foregroundStyle(isErr ? p.red : p.text)
+                            .textSelection(.enabled)
+                        Spacer()
+                        Button {
+                            store.setDynamicAgentNotice(agent.agent_id, nil, isError: false)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(p.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(10)
+                    .background((isErr ? p.red : p.blue).opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                Divider()
+
+                if !agent.supports_accounts {
+                    nonAccountCapabilityCard
+                } else {
+                    if state?.recovery_required == true {
+                        recoveryBanner
+                    }
+                    if let unassigned = state?.unassignedLiveIdentity {
+                        unassignedLiveBanner(identity: unassigned)
+                    }
+                    slotsGridSection
+                }
+
+                Divider()
+
+                AgentPrivilegeCheckboxPanel(
+                    agentId: agent.agent_id,
+                    store: store,
+                    monitor: monitor,
+                    p: p,
+                    compact: true,
+                    includeRiskActions: false
+                )
+            }
+        }
+        .task(id: agent.agent_id) {
+            guard agent.supports_accounts else { return }
+            loading = true
+            await store.refreshDynamicAgentAccounts(agentId: agent.agent_id)
+            loading = false
+        }
+        .sheet(isPresented: $showSaveSheet) {
+            DynamicAgentAccountSaveSheet(
+                agent: agent,
+                preferredSlot: state?.next_free_slot ?? "A",
+                store: store,
+                p: p,
+                onClose: { showSaveSheet = false }
+            )
+        }
+        .sheet(item: $bindPassportSlot) { slotItem in
+            DynamicAgentSlotPassportSheet(
+                agent: agent,
+                slotItem: slotItem,
+                siblingPassports: (state?.slots ?? []).compactMap { $0.slot_id == slotItem.slot_id ? nil : $0.slot_passport },
+                store: store,
+                monitor: monitor,
+                p: p,
+                onClose: { bindPassportSlot = nil }
+            )
+        }
+        .confirmationDialog(
+            "解绑账号归档",
+            isPresented: Binding(
+                get: { confirmUnbindSlot != nil },
+                set: { if !$0 {
+                    if let s = confirmUnbindSlot {
+                        store.cancelDynamicAgentDestructiveConfirmation(
+                            agentId: agent.agent_id,
+                            slot: s.slot_id,
+                            actions: [.unbindArchive, .unbindAndPurgeLive]
+                        )
+                    }
+                    confirmUnbindSlot = nil
+                } }
+            ),
+            presenting: confirmUnbindSlot
+        ) { slotItem in
+            Button("仅移除槽位 \(slotItem.slot_id) 归档", role: .destructive) {
+                let targetSlot = slotItem.slot_id
+                confirmUnbindSlot = nil
+                Task {
+                    activeSlotAction = "unbind:\(targetSlot)"
+                    _ = await store.unbindDynamicAgentSlot(agentId: agent.agent_id, slot: targetSlot, purgeLiveLogin: false)
+                    activeSlotAction = nil
+                }
+            }
+            if state?.selected_slot == slotItem.slot_id {
+                Button("移除槽位 \(slotItem.slot_id) 并清空本机登录", role: .destructive) {
+                    let targetSlot = slotItem.slot_id
+                    confirmUnbindSlot = nil
+                    Task {
+                        activeSlotAction = "unbind:\(targetSlot)"
+                        _ = await store.unbindDynamicAgentSlot(agentId: agent.agent_id, slot: targetSlot, purgeLiveLogin: true)
+                        activeSlotAction = nil
+                    }
+                }
+            }
+            Button(tr("取消"), role: .cancel) {
+                store.cancelDynamicAgentDestructiveConfirmation(
+                    agentId: agent.agent_id,
+                    slot: slotItem.slot_id,
+                    actions: [.unbindArchive, .unbindAndPurgeLive]
+                )
+                confirmUnbindSlot = nil
+            }
+        } message: { slotItem in
+            Text("槽位 \(slotItem.slot_id) · \(slotItem.email ?? slotItem.archive_id)")
+        }
+        .confirmationDialog(
+            "清空未归槽登录",
+            isPresented: $confirmClearLive
+        ) {
+            Button("确认退出并清空未归槽登录", role: .destructive) {
+                confirmClearLive = false
+                Task {
+                    activeSlotAction = "clear_live"
+                    _ = await store.clearDynamicAgentLiveLogin(agentId: agent.agent_id)
+                    activeSlotAction = nil
+                }
+            }
+            Button(tr("取消"), role: .cancel) {
+                store.cancelDynamicAgentDestructiveConfirmation(
+                    agentId: agent.agent_id,
+                    slot: nil,
+                    actions: [.clearUnassignedLive]
+                )
+                confirmClearLive = false
+            }
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "terminal")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(p.blue)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(agent.display_name)
+                        .font(WatchTypography.title)
+                        .foregroundStyle(p.text)
+                    Badge(text: agent.agent_id, color: p.secondary)
+                    if let sel = state?.selected_slot {
+                        Badge(text: "当前槽位 \(sel)", color: p.mint)
+                    }
+                }
+                let clientSummary = agent.clients.map(\.role_label).joined(separator: " · ")
+                if !clientSummary.isEmpty {
+                    Text(clientSummary)
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                }
+            }
+            Spacer()
+            if agent.supports_accounts {
+                if supportsConversationFeature, let onOpenConversationSync {
+                    Button {
+                        onOpenConversationSync()
+                    } label: {
+                        Label("会话同步", systemImage: "bubble.left.and.bubble.right")
+                            .font(WatchTypography.smallStrong)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Button {
+                    showSaveSheet = true
+                } label: {
+                    Label("保存 / 导入账号…", systemImage: "plus.circle")
+                        .font(WatchTypography.smallStrong)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accentFill)
+                .controlSize(.small)
+                .disabled(state?.slot_capacity_reached == true || activeSlotAction != nil)
+
+                Button {
+                    Task {
+                        loading = true
+                        await store.refreshDynamicAgentAccounts(agentId: agent.agent_id)
+                        loading = false
+                    }
+                } label: {
+                    Label(tr("刷新"), systemImage: "arrow.clockwise")
+                        .font(WatchTypography.smallStrong)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(loading || activeSlotAction != nil)
+            }
+        }
+    }
+
+    private var nonAccountCapabilityCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.shield")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(p.blue)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(agent.display_name) 未声明多账号归档能力")
+                    .font(WatchTypography.captionStrong)
+                    .foregroundStyle(p.text)
+                Text("此产品仅接入进程识别、网络出口与异常响应等适用公共功能，无需配置账号槽位。")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+            }
+            Spacer()
+        }
+        .padding(12)
+        .background(p.elevated.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private var recoveryBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wrench.and.screwdriver.fill")
+                .foregroundStyle(p.amber)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("检测到未决账号事务待恢复")
+                    .font(WatchTypography.captionStrong)
+                Text("按持久化索引与实际登录核验收敛事务日志后再继续切换或解绑。")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+            }
+            Spacer()
+            Button {
+                Task {
+                    activeSlotAction = "recover"
+                    _ = await store.recoverDynamicAgentTransactions(agentId: agent.agent_id)
+                    activeSlotAction = nil
+                }
+            } label: {
+                Text(activeSlotAction == "recover" ? "恢复中…" : "立即核验恢复")
+                    .font(WatchTypography.smallStrong)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(p.amber)
+            .controlSize(.small)
+            .disabled(activeSlotAction != nil)
+        }
+        .padding(12)
+        .background(p.amber.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func unassignedLiveBanner(identity: String) -> some View {
+        let nextFree = state?.next_free_slot ?? "A"
+        return HStack(spacing: 10) {
+            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                .foregroundStyle(p.amber)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("检测到本机未归槽登录：\(identity)")
+                    .font(WatchTypography.captionStrong)
+                Text("可一键归入空闲槽位 \(nextFree)，或在确认后清空未归槽登录。")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+            }
+            Spacer()
+            Button("存入槽位 \(nextFree)") {
+                Task {
+                    activeSlotAction = "save:\(nextFree)"
+                    _ = await store.saveDynamicAgentAccount(agentId: agent.agent_id, slot: nextFree)
+                    activeSlotAction = nil
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(p.blue)
+            .controlSize(.small)
+            .disabled(activeSlotAction != nil)
+
+            Button("清空登录", role: .destructive) {
+                store.beginDynamicAgentDestructiveConfirmation(
+                    agentId: agent.agent_id,
+                    slot: nil,
+                    actions: [.clearUnassignedLive]
+                )
+                confirmClearLive = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(activeSlotAction != nil)
+        }
+        .padding(12)
+        .background(p.amber.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    @ViewBuilder
+    private var slotsGridSection: some View {
+        let slots = state?.slots ?? []
+        if slots.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "tray")
+                    .foregroundStyle(p.secondary)
+                Text(loading ? "正在读取账号归档索引…" : "当前尚未保存任何账号归档。点击右上角「保存 / 导入账号…」创建首个槽位。")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+                Spacer()
+            }
+            .padding(14)
+            .background(p.elevated.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+        } else {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(slots) { item in
+                    slotCard(item)
+                }
+            }
+        }
+    }
+
+    private func slotCard(_ item: DynamicAgentStoredSlotItem) -> some View {
+        let isCurrent = state?.selected_slot == item.slot_id
+        let switchableClients = agent.clients.filter { $0.role != "web" }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Badge(text: item.slot_id, color: isCurrent ? p.blue : p.secondary)
+                Text(item.email ?? item.archive_id)
+                    .font(WatchTypography.captionStrong)
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Spacer()
+                if let plan = item.plan_type, !plan.isEmpty {
+                    Badge(text: plan.uppercased(), color: p.blue)
+                }
+                Badge(text: isCurrent ? "当前生效" : "已存档", color: isCurrent ? p.mint : p.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "globe")
+                    .font(.system(size: 11))
+                    .foregroundStyle(item.slot_passport?.enabled == true ? p.mint : p.secondary)
+                if let pp = item.slot_passport, pp.enabled {
+                    Text("专属环境：\(pp.summaryBadgeText)")
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.mint)
+                        .lineLimit(1)
+                } else {
+                    Text("环境护照：跟随全局基准")
+                        .font(WatchTypography.small)
+                        .foregroundStyle(p.secondary)
+                }
+                Spacer()
+                Button(item.slot_passport?.enabled == true ? "编辑环境" : "绑定专属环境") {
+                    bindPassportSlot = item
+                }
+                .buttonStyle(.borderless)
+                .font(WatchTypography.smallStrong)
+                .foregroundStyle(p.blue)
+                .disabled(activeSlotAction != nil)
+            }
+
+            HStack(spacing: 6) {
+                if switchableClients.count <= 1 {
+                    let onlyClient = switchableClients.first?.client_id
+                    Button {
+                        Task {
+                            activeSlotAction = "switch:\(item.slot_id)"
+                            if case .success = await store.switchDynamicAgentAccount(
+                                agentId: agent.agent_id,
+                                slot: item.slot_id,
+                                clientId: onlyClient,
+                                launchAfter: false
+                            ) {
+                                onFinishedSwitch?()
+                            }
+                            activeSlotAction = nil
+                        }
+                    } label: {
+                        Text(activeSlotAction == "switch:\(item.slot_id)" ? "切换中…" : "切换至槽位 \(item.slot_id)")
+                            .font(WatchTypography.smallStrong)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(activeSlotAction != nil)
+                } else {
+                    ForEach(switchableClients) { cl in
+                        Button {
+                            Task {
+                                activeSlotAction = "switch:\(item.slot_id):\(cl.client_id)"
+                                if case .success = await store.switchDynamicAgentAccount(
+                                    agentId: agent.agent_id,
+                                    slot: item.slot_id,
+                                    clientId: cl.client_id,
+                                    launchAfter: false
+                                ) {
+                                    onFinishedSwitch?()
+                                }
+                                activeSlotAction = nil
+                            }
+                        } label: {
+                            Text("切号 · \(cl.role_label)")
+                                .font(WatchTypography.smallStrong)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(activeSlotAction != nil)
+                    }
+                }
+
+                Spacer()
+
+                Button(role: .destructive) {
+                    var actions: [DestructiveAccountAction] = [.unbindArchive]
+                    if isCurrent {
+                        actions.append(.unbindAndPurgeLive)
+                    }
+                    store.beginDynamicAgentDestructiveConfirmation(
+                        agentId: agent.agent_id,
+                        slot: item.slot_id,
+                        actions: actions
+                    )
+                    confirmUnbindSlot = item
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(activeSlotAction != nil)
+            }
+        }
+        .padding(12)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(isCurrent ? p.blue.opacity(0.65) : p.border.opacity(0.55), lineWidth: isCurrent ? 1.1 : 0.6)
+        )
+    }
+}
+
+struct DynamicAgentAccountSaveSheet: View {
+    let agent: MatrixProjectedAgentMeta
+    let preferredSlot: String
+    @ObservedObject var store: SwitcherStore
+    let p: Palette
+    let onClose: () -> Void
+
+    @State private var targetSlot: String = ""
+    @State private var rawPayloadJSON: String = ""
+    @State private var saving = false
+    @State private var errorText: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("保存 / 导入 \(agent.display_name) 账号归档")
+                    .font(WatchTypography.section)
+                Spacer()
+                Badge(text: agent.agent_id, color: p.secondary)
+            }
+
+            HStack(spacing: 10) {
+                Text("目标字母槽位")
+                    .font(WatchTypography.captionStrong)
+                TextField(preferredSlot, text: $targetSlot)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 90)
+                Text("留空则自动存入空闲槽位 \(preferredSlot)")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.secondary)
+            }
+
+            Text("可选凭据载荷 JSON（留空则直接采集本机当前登录态归档）")
+                .font(WatchTypography.small)
+                .foregroundStyle(p.secondary)
+
+            TextEditor(text: $rawPayloadJSON)
+                .font(WatchTypography.monoSmall)
+                .frame(height: 140)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(p.border.opacity(0.6), lineWidth: 0.5)
+                )
+
+            if let err = errorText, !err.isEmpty {
+                InlineNotice(title: "保存未完成", detail: err, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+            }
+
+            HStack {
+                Spacer()
+                Button(tr("取消")) {
+                    onClose()
+                }
+                .buttonStyle(.bordered)
+                .disabled(saving)
+
+                Button {
+                    Task {
+                        saving = true
+                        errorText = nil
+                        await ensureAccountSettingsReady(store)
+                        let chosen = targetSlot.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let res = await store.saveDynamicAgentAccount(
+                            agentId: agent.agent_id,
+                            slot: chosen.isEmpty ? preferredSlot : chosen,
+                            rawPayloadJSON: rawPayloadJSON
+                        )
+                        saving = false
+                        switch res {
+                        case .success:
+                            onClose()
+                        case .failure(let err):
+                            errorText = err.localizedDescription
+                        }
+                    }
+                } label: {
+                    Text(saving ? "正在保存…" : "加密保存归档")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accentFill)
+                .disabled(saving)
+            }
+        }
+        .padding(18)
+        .frame(width: 520)
+        .background(p.background)
+        .foregroundStyle(p.text)
+        .onAppear {
+            if targetSlot.isEmpty {
+                targetSlot = preferredSlot
+            }
+        }
+    }
+}
+
+struct DynamicAgentSlotPassportSheet: View {
+    let agent: MatrixProjectedAgentMeta
+    let slotItem: DynamicAgentStoredSlotItem
+    let siblingPassports: [SlotPassportModel]
+    @ObservedObject var store: SwitcherStore
+    var monitor: MonitorStore? = nil
+    let p: Palette
+    let onClose: () -> Void
+
+    @State private var ipPolicy: String = "same_isp_city"
+    @State private var saving = false
+    @State private var refreshing = false
+    @State private var errorText: String? = nil
+    @State private var liveObservation: LiveSlotObservationModel? = nil
+    @State private var environmentExpectation: SlotEnvironmentWriteExpectation? = nil
+
+    private var liveIP: String? {
+        let ip = (liveObservation?.egress_ip ?? store.currentEnvironment?.egress_reference?.ip)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ip?.isEmpty == false ? ip : nil
+    }
+
+    private var liveReport: IpIntelReport? {
+        guard let r = monitor?.ipIntel.currentReport, r.isComplete else { return nil }
+        if let ip = liveIP, r.ip != ip { return nil }
+        return r
+    }
+
+    private func reloadLiveObservation() async {
+        let resp = await store.checkDynamicAgentSlotPassport(
+            agentId: agent.agent_id,
+            slot: slotItem.slot_id,
+            liveIntel: monitor?.ipIntel.currentReport
+        )
+        liveObservation = resp?.observation
+        if environmentExpectation == nil {
+            environmentExpectation = resp?.write_expectation ?? SlotEnvironmentWriteExpectation(
+                expected_archive_id: slotItem.archive_id,
+                expected_archive_revision: slotItem.revision,
+                expected_environment_revision: slotItem.slot_passport?.environment_revision ?? 0
+            )
+        }
+    }
+
+    var body: some View {
+        let existingPassport = slotItem.slot_passport
+        let city = SlotPassportBindSheet.resolveDisplayCity(
+            liveObservation: liveObservation,
+            environment: store.currentEnvironment,
+            liveReport: liveReport
+        )
+        let cc = liveObservation?.egress_country ?? store.currentEnvironment?.egress_reference?.country ?? "--"
+        let asn = liveObservation?.egress_asn ?? liveReport?.asn.map { "AS\($0)" } ?? "--"
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(agent.display_name) 槽位 \(slotItem.slot_id) · 专属环境护照")
+                        .font(WatchTypography.section)
+                    Text("绑定至归档 \(slotItem.archive_id)（修订 v\(slotItem.revision)）")
+                        .font(WatchTypography.monoSmall)
+                        .foregroundStyle(p.secondary)
+                }
+                Spacer()
+                Button {
+                    Task {
+                        refreshing = true
+                        errorText = nil
+                        monitor?.ipIntel.queryCurrentExit(force: true)
+                        _ = await store.detectCurrentEnvironment()
+                        await reloadLiveObservation()
+                        refreshing = false
+                    }
+                } label: {
+                    Label(refreshing ? "采集中…" : "刷新出口", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(refreshing || saving)
+            }
+
+            HStack(spacing: 10) {
+                Text("当前出口：\(liveIP ?? "待刷新") · \(cc) · \(city) · \(asn)")
+                    .font(WatchTypography.monoSmall)
+                Spacer()
+                if let ex = existingPassport, ex.enabled {
+                    Badge(text: "已绑 v\(ex.environment_revision ?? 0)", color: p.mint)
+                }
+            }
+            .padding(10)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
+
+            Picker("IP 校验策略", selection: $ipPolicy) {
+                Text("动态家宽同城同运营商 (same_isp_city)").tag("same_isp_city")
+                Text("静态独享精确 IP (exact_ip)").tag("exact_ip")
+            }
+            .pickerStyle(.radioGroup)
+
+            if let curIP = liveIP,
+               let sib = siblingPassports.first(where: { $0.enabled && $0.bound_ip == curIP }) {
+                Text("与同产品槽位 \(sib.slot) 共用节点 \(curIP)，归档身份独立隔离。")
+                    .font(WatchTypography.small)
+                    .foregroundStyle(p.mint)
+            }
+
+            if let err = errorText, !err.isEmpty {
+                InlineNotice(title: "环境操作未完成", detail: err, symbol: "exclamationmark.triangle", tint: p.amber, p: p)
+            }
+
+            Divider()
+
+            HStack {
+                if let ex = existingPassport, ex.enabled {
+                    Button("解除专属环境", role: .destructive) {
+                        Task {
+                            saving = true
+                            await ensureAccountSettingsReady(store)
+                            let res = await store.unbindDynamicAgentSlotPassport(
+                                agentId: agent.agent_id,
+                                slot: slotItem.slot_id
+                            )
+                            saving = false
+                            switch res {
+                            case .success:
+                                onClose()
+                            case .failure(let err):
+                                errorText = err.localizedDescription
+                            }
+                        }
+                    }
+                    .disabled(saving)
+                }
+                Spacer()
+                Button(tr("取消")) {
+                    store.cancelDynamicAgentDestructiveConfirmation(
+                        agentId: agent.agent_id,
+                        slot: slotItem.slot_id,
+                        actions: [.cleanupEnvironment]
+                    )
+                    onClose()
+                }
+                .disabled(saving)
+
+                Button {
+                    Task {
+                        saving = true
+                        errorText = nil
+                        await ensureAccountSettingsReady(store)
+                        let res = await store.bindDynamicAgentSlotPassport(
+                            agentId: agent.agent_id,
+                            slot: slotItem.slot_id,
+                            ipPolicy: ipPolicy,
+                            ipIntelReport: liveReport,
+                            liveObservation: liveObservation,
+                            expectation: environmentExpectation
+                        )
+                        saving = false
+                        switch res {
+                        case .success:
+                            onClose()
+                        case .failure(let err):
+                            errorText = err.localizedDescription
+                        }
+                    }
+                } label: {
+                    Text(saving ? "正在保存…" : "绑定至槽位 \(slotItem.slot_id)")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accentFill)
+                .disabled(saving || (liveIP == nil && !store.isFixture))
+            }
+        }
+        .padding(18)
+        .frame(width: 560)
+        .background(p.background)
+        .foregroundStyle(p.text)
+        .onAppear {
+            if let ex = existingPassport {
+                ipPolicy = ex.ip_policy
+                if ex.enabled {
+                    store.beginDynamicAgentDestructiveConfirmation(
+                        agentId: agent.agent_id,
+                        slot: slotItem.slot_id,
+                        actions: [.cleanupEnvironment]
+                    )
+                }
+            }
+        }
+        .task {
+            await reloadLiveObservation()
         }
     }
 }

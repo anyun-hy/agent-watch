@@ -238,6 +238,33 @@ pub fn prepare_scoped_with_inspector<R: ReadRunner>(
     protect_pid: Option<u32>,
     inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>,
 ) -> Result<ExitPlan> {
+    prepare_scoped_in_with_inspector(
+        runner,
+        paths,
+        crate::phase_executor::VerifiedRuntimeAssembly::production().catalog(),
+        &crate::phase_executor::VerifiedRuntimeAssembly::production().account_adapters,
+        family,
+        desktop_only,
+        scope,
+        protect_pid,
+        inspect,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_scoped_in_with_inspector<R: ReadRunner>(
+    runner: &R,
+    paths: &Paths,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    account_adapters: &crate::account_engine::AccountAdapterRegistry,
+    raw_agent_or_family: &str,
+    desktop_only: bool,
+    scope: ExitScope,
+    protect_pid: Option<u32>,
+    inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>,
+) -> Result<ExitPlan> {
+    let manifest = resolve_exit_agent_manifest(catalog, raw_agent_or_family)?;
+    let _ = validate_scope_client_in_manifest(manifest, &scope)?;
     let round = Sampler::new(runner, paths.clone()).processes()?;
     let mut protected = BTreeSet::from([1, std::process::id()]);
     if let Some(pid) = protect_pid {
@@ -253,10 +280,16 @@ pub fn prepare_scoped_with_inspector<R: ReadRunner>(
         }
         pid = identity.ppid;
     }
-    let managed_pids = collect_managed_pids_for_family(paths, family);
-    prepare_round_scoped(
+    let strict_managed_evidence = matches!(scope, ExitScope::UnmanagedOnly { .. });
+    let managed_pids = match collect_managed_pids_for_agent_in(paths, catalog, account_adapters, manifest) {
+        Ok(pids) => pids,
+        Err(err) if strict_managed_evidence => return Err(err),
+        Err(_) => BTreeSet::new(),
+    };
+    prepare_round_scoped_in(
         &round,
-        family,
+        catalog,
+        manifest,
         desktop_only,
         scope,
         &managed_pids,
@@ -265,86 +298,215 @@ pub fn prepare_scoped_with_inspector<R: ReadRunner>(
     )
 }
 
-fn collect_managed_pids_for_family(paths: &Paths, family: &str) -> BTreeSet<u32> {
+fn resolve_exit_agent_manifest<'a>(
+    catalog: &'a agent_watch_core::microkernel_catalog::CatalogRegistry,
+    raw_agent_or_family: &str,
+) -> Result<&'a agent_watch_core::agent_registry::AgentManifest> {
+    let token = raw_agent_or_family.trim();
+    if token.is_empty() {
+        return Err(CoreError::new("missing_target", "退出请求缺少目标产品标识"));
+    }
+    if let Some(m) = catalog.agent(token) {
+        return Ok(m);
+    }
+    if let Some(m) = catalog
+        .agents()
+        .iter()
+        .find(|m| m.policy_family_id().eq_ignore_ascii_case(token))
+    {
+        return Ok(m);
+    }
+    Err(CoreError::new(
+        "unknown_agent",
+        &format!("未注册的产品标识: '{token}'"),
+    ))
+}
+
+fn validate_scope_client_in_manifest<'a>(
+    manifest: &'a agent_watch_core::agent_registry::AgentManifest,
+    scope: &ExitScope,
+) -> Result<Option<&'a agent_watch_core::agent_registry::AgentClientManifest>> {
+    match scope {
+        ExitScope::EntireFamily | ExitScope::SingleRootPid { .. } => Ok(None),
+        ExitScope::UnmanagedOnly { client_id: None } => Ok(None),
+        ExitScope::UnmanagedOnly {
+            client_id: Some(cid),
+        }
+        | ExitScope::ClientOnly { client_id: cid } => manifest.resolve_client(cid).map(Some),
+    }
+}
+
+pub fn collect_managed_pids_for_agent_in(
+    paths: &Paths,
+    catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    account_adapters: &crate::account_engine::AccountAdapterRegistry,
+    manifest: &agent_watch_core::agent_registry::AgentManifest,
+) -> Result<BTreeSet<u32>> {
     let mut managed = BTreeSet::new();
     let store = crate::storage::StateStore::new(paths.clone());
     let now = native::now();
-    if let Ok(Some(sess)) =
-        crate::session_store::SessionStore::for_family(store.clone(), leak_static_family(family))
-            .load(now)
-    {
-        if matches!(
-            sess.state,
-            agent_watch_core::session::Phase::Active
-                | agent_watch_core::session::Phase::Rechecking
-        ) {
-            if let Ok(Some(procs)) = crate::session_store::SessionStore::channel_processes(&sess) {
-                for p in procs {
-                    managed.insert(p.pid);
+    let family_key = manifest.policy_family_id();
+    match crate::session_store::SessionStore::load_for_family_key(&store, family_key, now) {
+        Ok(Some(sess)) => {
+            if sess.extra.contains_key(crate::session_store::SESSION_CLIENT_INSTANCES_KEY)
+                && serde_json::from_value::<
+                    Vec<agent_watch_core::scheduler::ConcurrentClientSession>,
+                >(sess.extra[crate::session_store::SESSION_CLIENT_INSTANCES_KEY].clone())
+                .is_err()
+            {
+                return Err(CoreError::new(
+                    "managed_session_evidence_unreadable",
+                    "受控会话中的并发实例归属记录损坏，已拒绝按未受管范围生成退出计划",
+                ));
+            }
+            if matches!(
+                sess.state,
+                agent_watch_core::session::Phase::Active
+                    | agent_watch_core::session::Phase::Rechecking
+            ) {
+                if let Some(procs) = crate::session_store::SessionStore::channel_processes(&sess)
+                    .map_err(|_| {
+                        CoreError::new(
+                            "managed_session_evidence_unreadable",
+                            "受控会话进程集合损坏，已拒绝按未受管范围生成退出计划",
+                        )
+                    })?
+                {
+                    for p in procs {
+                        managed.insert(p.pid);
+                    }
+                }
+                if let Some(d) = sess.desktop.as_ref() {
+                    managed.insert(d.pid);
                 }
             }
-            if let Some(d) = sess.desktop.as_ref() {
-                managed.insert(d.pid);
-            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            return Err(CoreError::new(
+                "managed_session_evidence_unreadable",
+                &format!(
+                    "受管会话状态不可读 ({})，已拒绝按未受管范围退出进程",
+                    err.code
+                ),
+            ));
         }
     }
-    let agent_id = if family == "openai" { "chatgpt" } else { family };
-    for sess in crate::account_engine::UnifiedSlotEngine::collect_active_concurrent_sessions(
-        &store, agent_id,
+    if manifest.supports_accounts() {
+        crate::account_engine::UnifiedSlotEngine::load_index_v2_in(&store, catalog, manifest.id)
+            .map_err(|err| {
+                CoreError::new(
+                    "managed_session_evidence_unreadable",
+                    &format!(
+                        "账号归档索引不可读 ({})，无法核验并发受管实例，已拒绝按未受管范围退出进程",
+                        err.code
+                    ),
+                )
+            })?;
+    }
+    for sess in crate::account_engine::UnifiedSlotEngine::collect_active_concurrent_sessions_in(
+        &store,
+        catalog,
+        account_adapters,
+        manifest.id,
     ) {
         for pid in sess.pids {
             managed.insert(pid);
         }
     }
-    managed
+    Ok(managed)
 }
 
-fn leak_static_family(family: &str) -> &'static str {
-    match family {
-        "claude" => "claude",
-        "openai" | "chatgpt" => "openai",
-        "antigravity" => "antigravity",
-        _ => "claude",
+fn target_belongs_to_manifest(
+    target: &Target,
+    manifest: &agent_watch_core::agent_registry::AgentManifest,
+) -> bool {
+    let prov = target.kind.provider();
+    if manifest.providers.contains(&prov) {
+        return true;
     }
+    if prov == agent_watch_core::processes::Provider::Openai
+        && manifest.providers.iter().any(|p| {
+            matches!(
+                p,
+                agent_watch_core::processes::Provider::Chatgpt
+                    | agent_watch_core::processes::Provider::Codex
+            )
+        })
+    {
+        return true;
+    }
+    manifest.clients.iter().any(|c| {
+        c.provider == Some(prov)
+            || c.cli_name.is_some_and(|cli| {
+                std::path::Path::new(&target.identity.executable)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|exe| exe == cli)
+            })
+    })
 }
 
-fn target_matches_client_id(target: &Target, client_id: &str) -> bool {
-    use agent_watch_core::processes::Kind;
-    let cid = client_id.trim();
-    match cid {
-        "desktop" | "antigravity" | "antigravity-desktop" => matches!(
-            target.kind,
-            Kind::ClaudeMain
-                | Kind::ClaudeHelper
-                | Kind::ChatgptMain
-                | Kind::ChatgptHelper
-                | Kind::OpenaiMain
-                | Kind::OpenaiHelper
-                | Kind::AntigravityMain
-                | Kind::AntigravityHelper
+fn target_matches_client_manifest(
+    target: &Target,
+    manifest: &agent_watch_core::agent_registry::AgentManifest,
+    client: &agent_watch_core::agent_registry::AgentClientManifest,
+) -> bool {
+    use agent_watch_core::agent_registry::ClientRole;
+    if !target_belongs_to_manifest(target, manifest) {
+        return false;
+    }
+    let role_ok = match client.role {
+        ClientRole::Desktop | ClientRole::Ide => matches!(
+            target.kind.role(),
+            ProcessRole::DesktopMain | ProcessRole::DesktopHelper
         ),
-        "chatgpt_desktop" | "chatgpt-desktop" => {
-            matches!(target.kind, Kind::ChatgptMain | Kind::ChatgptHelper | Kind::OpenaiMain | Kind::OpenaiHelper)
-        }
-        "codex_desktop" | "codex-desktop" => {
-            matches!(target.kind, Kind::CodexMain | Kind::CodexHelper)
-        }
-        "ide" | "antigravity_ide" | "antigravity-ide" => {
-            matches!(target.kind, Kind::AntigravityIdeMain | Kind::AntigravityIdeHelper)
-        }
-        "cli" | "claude-cli" | "codex-cli" | "antigravity-cli" => {
-            target.kind.role() == ProcessRole::Cli
-        }
-        _ => false,
+        ClientRole::Cli => target.kind.role() == ProcessRole::Cli,
+        ClientRole::Web => false,
+    };
+    if !role_ok {
+        return false;
     }
+    if let Some(lt) = client.launch_target {
+        if lt.accepts(target.kind) {
+            return true;
+        }
+    }
+    if let Some(expected_prov) = client.provider {
+        let actual_prov = target.kind.provider();
+        if actual_prov == expected_prov {
+            return true;
+        }
+        // Generic `OpenaiMain` / `OpenaiHelper` roots belong to the non-Codex ChatGPT desktop client
+        // when `CodexMain` / `CodexHelper` are already classified separately.
+        if actual_prov == agent_watch_core::processes::Provider::Openai
+            && expected_prov == agent_watch_core::processes::Provider::Chatgpt
+            && client.role == ClientRole::Desktop
+        {
+            return true;
+        }
+    }
+    if let Some(cli_name) = client.cli_name {
+        if std::path::Path::new(&target.identity.executable)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|exe| exe == cli_name)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
 fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protected: BTreeSet<u32>,
     inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>) -> Result<ExitPlan> {
-    prepare_round_scoped(
+    let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
+    let manifest = resolve_exit_agent_manifest(catalog, family)?;
+    prepare_round_scoped_in(
         round,
-        family,
+        catalog,
+        manifest,
         desktop_only,
         ExitScope::EntireFamily,
         &BTreeSet::new(),
@@ -353,35 +515,38 @@ fn prepare_round(round: &ProcessRound, family: &str, desktop_only: bool, protect
     )
 }
 
-fn prepare_round_scoped(
+#[allow(clippy::too_many_arguments)]
+fn prepare_round_scoped_in(
     round: &ProcessRound,
-    family: &str,
+    _catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+    manifest: &agent_watch_core::agent_registry::AgentManifest,
     desktop_only: bool,
     scope: ExitScope,
     managed_pids: &BTreeSet<u32>,
     protected: BTreeSet<u32>,
     mut inspect: impl FnMut(u32) -> Option<ProcessKernelIdentity>,
 ) -> Result<ExitPlan> {
-    if !matches!(family, "claude" | "openai" | "antigravity") || round.uid != agent_watch_system::effective_uid()
+    let resolved_client = validate_scope_client_in_manifest(manifest, &scope)?;
+    if round.uid != agent_watch_system::effective_uid()
         || !round.complete || round.match_evidence.values().any(|e| e.reason == MatchReason::InstallationPending) {
         return Err(CoreError::new("process_inventory_incomplete", "进程归属不完整，未生成退出计划"));
     }
+    let family = manifest.policy_family_id();
     let roots: Vec<_> = classified_roots(round).collect();
-    let family_of = |target: &Target| PolicyCatalog::family_for(target.kind.provider()).map(|f| f.id);
     let scope_matches = |t: &&Target| -> bool {
         match &scope {
             ExitScope::EntireFamily => true,
-            ExitScope::UnmanagedOnly { client_id } => {
+            ExitScope::UnmanagedOnly { .. } => {
                 !managed_pids.contains(&t.identity.pid)
-                    && client_id
-                        .as_deref()
-                        .is_none_or(|cid| target_matches_client_id(t, cid))
+                    && resolved_client
+                        .is_none_or(|client| target_matches_client_manifest(t, manifest, client))
             }
-            ExitScope::ClientOnly { client_id } => target_matches_client_id(t, client_id),
+            ExitScope::ClientOnly { .. } => resolved_client
+                .is_some_and(|client| target_matches_client_manifest(t, manifest, client)),
             ExitScope::SingleRootPid { root_pid } => t.identity.pid == *root_pid,
         }
     };
-    let mut selected: BTreeSet<_> = roots.iter().filter(|t| family_of(t) == Some(family)
+    let mut selected: BTreeSet<_> = roots.iter().filter(|t| target_belongs_to_manifest(t, manifest)
         && scope_matches(t)
         && (!desktop_only
             || t.identity.executable.contains(".app/Contents/")
@@ -393,7 +558,7 @@ fn prepare_round_scoped(
             if p.uid == round.uid && p.pid > 1 && !protected.contains(&p.pid)
                 && selected.contains(&p.parent)
                 && !managed_pids.contains(&p.pid)
-                && !roots.iter().any(|t| t.identity.pid == p.pid && (family_of(t) != Some(family) || !scope_matches(&t))) {
+                && !roots.iter().any(|t| t.identity.pid == p.pid && (!target_belongs_to_manifest(t, manifest) || !scope_matches(&t))) {
                 selected.insert(p.pid);
             }
         }

@@ -1288,6 +1288,290 @@ struct SwitcherStoreTests {
                    "missing or cleared staged app bundle resets isUpdateReadyToRestart=false to expose manual re-download")
         }
 
+        // R89 + R96: T31 SwitcherStore matrix UI workflows (full-table cell, single-column switch, row-batch proposal)
+        //            & 4th Dynamic Agent ("nova") generic account workspace end-to-end state machine
+        do {
+            let t31CellStore = SwitcherStore(isFixture: true)
+            await t31CellStore.load()
+            await t31CellStore.setMatrixBoolCell(agentId: "chatgpt", policyId: "require_dns", enabled: false)
+            let claudeBefore = t31CellStore.policyMatrix.cells["claude"]
+            let agyBefore = t31CellStore.policyMatrix.cells["antigravity"]
+            let gptRiskBefore = t31CellStore.policyMatrix.cells["chatgpt"]?["risk_action.dns"]?.effective_value
+
+            // 1. Full-table / single-column cell toggle via real preview -> apply-cells wire contract
+            var matrixWireCalls: [[String]] = []
+            var capturedProposalDigest: String?
+            let baseMatrixSnapshot = t31CellStore.policyMatrix
+            t31CellStore.configurationCommandFixture = { args, input in
+                matrixWireCalls.append(args)
+                let reqObj = (try? JSONSerialization.jsonObject(with: input) as? [String: Any]) ?? [:]
+                if args == ["config", "preview-cells"] {
+                    let previewPayload: [String: Any] = [
+                        "status": "ok",
+                        "preview": [
+                            "catalog_revision": baseMatrixSnapshot.catalog_revision,
+                            "base_revision": baseMatrixSnapshot.saved_revision,
+                            "next_revision": baseMatrixSnapshot.saved_revision + 1,
+                            "proposal_digest": "prop-t31-dns-01",
+                            "changes": [[
+                                "agent_id": "chatgpt",
+                                "policy_id": "require_dns",
+                                "previous_effective": false,
+                                "proposed_effective": true,
+                                "requires_force_confirmation": false
+                            ]],
+                            "excluded": [],
+                            "uncovered_policies": [],
+                            "required_force_confirmations": [],
+                            "impacted_agents": ["chatgpt"]
+                        ]
+                    ]
+                    return try JSONSerialization.data(withJSONObject: previewPayload)
+                }
+                if args == ["config", "apply-cells", "--apply"] {
+                    capturedProposalDigest = reqObj["expected_proposal_digest"] as? String
+                    let nextRev = baseMatrixSnapshot.saved_revision + 1
+                    var matrixObj = (try JSONSerialization.jsonObject(with: JSONEncoder().encode(baseMatrixSnapshot)) as? [String: Any]) ?? [:]
+                    matrixObj["saved_revision"] = nextRev
+                    var allCells = (matrixObj["cells"] as? [String: [String: Any]]) ?? [:]
+                    var gptCells = allCells["chatgpt"] ?? [:]
+                    var dnsCell = (gptCells["require_dns"] as? [String: Any]) ?? [:]
+                    dnsCell["stored_value"] = true
+                    dnsCell["effective_value"] = true
+                    dnsCell["force_confirmed"] = false
+                    gptCells["require_dns"] = dnsCell
+                    allCells["chatgpt"] = gptCells
+                    matrixObj["cells"] = allCells
+                    return try JSONSerialization.data(withJSONObject: [
+                        "status": "ok",
+                        "config": ["schema": 4, "revision": nextRev],
+                        "policy_matrix": matrixObj
+                    ])
+                }
+                return Data(#"{"status":"ok"}"#.utf8)
+            }
+
+            await t31CellStore.setMatrixBoolCell(agentId: "chatgpt", policyId: "require_dns", enabled: true)
+            expect(matrixWireCalls == [["config", "preview-cells"], ["config", "apply-cells", "--apply"]] &&
+                   capturedProposalDigest == "prop-t31-dns-01",
+                   "SwitcherStore.setMatrixBoolCell runs preview-cells then commits with exact proposal_digest")
+            expect(t31CellStore.policyMatrix.cells["chatgpt"]?["require_dns"]?.effective_value == .bool(true) &&
+                   t31CellStore.policyMatrix.cells["chatgpt"]?["risk_action.dns"]?.effective_value == gptRiskBefore &&
+                   t31CellStore.policyMatrix.cells["claude"] == claudeBefore &&
+                   t31CellStore.policyMatrix.cells["antigravity"] == agyBefore,
+                   "T31 cell workflow updates only (chatgpt, require_dns) without touching sibling policies or agents")
+
+            // 2. Row-batch preview sheet -> commit proposal workflow converges to the exact same cell state
+            let t31RowStore = SwitcherStore(isFixture: true)
+            await t31RowStore.load()
+            await t31RowStore.setMatrixBoolCell(agentId: "chatgpt", policyId: "require_dns", enabled: false)
+            await t31RowStore.previewRowBatchProposal(
+                policyId: "require_dns",
+                agentIds: ["chatgpt"],
+                value: .bool(true)
+            )
+            expect(t31RowStore.activeMatrixPreview != nil &&
+                   t31RowStore.activeMatrixPreview?.preview.changes.map(\.agent_id) == ["chatgpt"],
+                   "previewRowBatchProposal stages MatrixPendingProposal targeting chatgpt")
+            if let proposal = t31RowStore.activeMatrixPreview {
+                await t31RowStore.commitMatrixProposal(proposal, confirmedForceCells: [])
+            }
+            expect(t31RowStore.activeMatrixPreview == nil &&
+                   t31RowStore.policyMatrix.cells["chatgpt"]?["require_dns"]?.effective_value == .bool(true) &&
+                   t31RowStore.policyMatrix.cells["chatgpt"]?["require_dns"]?.effective_value ==
+                   t31CellStore.policyMatrix.cells["chatgpt"]?["require_dns"]?.effective_value,
+                   "T31 row-batch workflow converges to identical effective cell value as single-cell workflow")
+
+            // 3. 4th Dynamic Agent ("nova") full account workspace lifecycle:
+            //    status -> save -> switch -> check-slot/bind-env -> cancel-confirm fail-closed -> unbind-env -> unbind -> recover
+            let dynStore = SwitcherStore(isFixture: true)
+            await dynStore.load()
+            var novaSlots: [[String: Any]] = [
+                [
+                    "slot": "A",
+                    "stored": true,
+                    "archive_id": "arc-nova-a",
+                    "revision": 1,
+                    "account_uid": "nova-uid-a",
+                    "email": "a@nova.invalid",
+                    "plan_type": "Pro",
+                    "data_domain": "/tmp/nova-slot-a"
+                ]
+            ]
+            var novaSelected = "A"
+            var novaIndexRev: UInt64 = 1
+            var novaEnvRev: UInt64 = 0
+            var novaEnvBound = false
+            var novaRecoveryRequired = false
+            var novaCommands: [[String]] = []
+
+            dynStore.accountCommandFixture = { args, input in
+                novaCommands.append(args)
+                if args == ["account", "status", "--product", "nova"] {
+                    return try JSONSerialization.data(withJSONObject: [
+                        "status": "ok",
+                        "agent_id": "nova",
+                        "selected": novaSelected,
+                        "index_revision": novaIndexRev,
+                        "recovery_required": novaRecoveryRequired,
+                        "live_identity": "nova-uid-\(novaSelected.lowercased())",
+                        "matched_live_slot": novaSelected,
+                        "accounts": novaSlots
+                    ])
+                }
+                if args.starts(with: ["account", "check-slot"]) && args.contains("nova") {
+                    let slot = args[2]
+                    let row = novaSlots.first(where: { ($0["slot"] as? String) == slot })
+                    let arcId = (row?["archive_id"] as? String) ?? "arc-nova-\(slot.lowercased())"
+                    let arcRev = (row?["revision"] as? Int) ?? 1
+                    let passportObj: Any = (novaEnvBound && slot == "A") ? [
+                        "slot": "A",
+                        "ip_policy": "exact_ip",
+                        "bound_ip": "222.10.88.38",
+                        "bound_country": "JP",
+                        "environment_revision": novaEnvRev
+                    ] : NSNull()
+                    return try JSONSerialization.data(withJSONObject: [
+                        "status": "ok",
+                        "product": "nova",
+                        "slot": slot,
+                        "configured": novaEnvBound && slot == "A",
+                        "passed": true,
+                        "slot_passport": passportObj,
+                        "write_expectation": [
+                            "expected_archive_id": arcId,
+                            "expected_archive_revision": arcRev,
+                            "expected_environment_revision": (slot == "A") ? novaEnvRev : 0
+                        ]
+                    ])
+                }
+                if args == ["account", "save", "B", "--product", "nova", "--apply"] {
+                    let body = (try? JSONSerialization.jsonObject(with: input ?? Data()) as? [String: Any]) ?? [:]
+                    expect(body["token"] as? String == "nova-token-b", "saveDynamicAgentAccount forwards raw JSON payload")
+                    novaIndexRev += 1
+                    novaSlots.append([
+                        "slot": "B",
+                        "stored": true,
+                        "archive_id": "arc-nova-b",
+                        "revision": 1,
+                        "account_uid": "nova-uid-b",
+                        "email": "b@nova.invalid"
+                    ])
+                    return Data(#"{"status":"ok","slot":"B","message":"已保存 Nova 槽位 B"}"#.utf8)
+                }
+                if args == ["account", "switch", "B", "--product", "nova", "--client", "desktop", "--no-launch", "--apply", "--ack-unverified-version"] {
+                    novaSelected = "B"
+                    novaIndexRev += 1
+                    return Data(#"{"status":"ok","selected":"B","message":"已切换 Nova 至槽位 B"}"#.utf8)
+                }
+                if args == ["account", "bind-env", "A", "--product", "nova", "--apply"] {
+                    novaEnvBound = true
+                    novaEnvRev += 1
+                    return Data(#"{"status":"ok","slot":"A","message":"已绑定 Nova 槽位 A 环境"}"#.utf8)
+                }
+                if args.starts(with: ["account", "prepare-confirm"]) && args.contains("nova") {
+                    let slot = args[2]
+                    let actIdx = args.firstIndex(of: "--action").map { $0 + 1 } ?? 0
+                    let scIdx = args.firstIndex(of: "--scope").map { $0 + 1 } ?? 0
+                    let act = actIdx < args.count ? args[actIdx] : "unbind_archive"
+                    let sc = scIdx < args.count ? args[scIdx] : "archive_only"
+                    return try JSONSerialization.data(withJSONObject: [
+                        "status": "ok",
+                        "operation_id": "op-nova-confirm-\(act)",
+                        "agent_id": "nova",
+                        "expected_slot_id": slot,
+                        "expected_archive_id": "arc-nova-\(slot.lowercased())",
+                        "expected_archive_revision": 1,
+                        "expected_index_revision": novaIndexRev,
+                        "expected_environment_revision": (slot == "A") ? novaEnvRev : 0,
+                        "action": act,
+                        "cleanup_scope": sc
+                    ])
+                }
+                if args == ["account", "unbind-env", "A", "--product", "nova", "--apply"] {
+                    expect(input != nil && !(input?.isEmpty ?? true), "unbindDynamicAgentSlotPassport sends confirmation stdin")
+                    novaEnvBound = false
+                    novaEnvRev += 1
+                    return Data(#"{"status":"ok","slot":"A","message":"已解绑 Nova 槽位 A 环境"}"#.utf8)
+                }
+                if args == ["account", "unbind", "A", "--product", "nova", "--apply"] {
+                    expect(input != nil && !(input?.isEmpty ?? true), "unbindDynamicAgentSlot sends confirmation stdin")
+                    novaSlots.removeAll(where: { ($0["slot"] as? String) == "A" })
+                    novaIndexRev += 1
+                    return Data(#"{"status":"ok","slot":"A","slot_released":true,"message":"已解绑 Nova 槽位 A"}"#.utf8)
+                }
+                if args == ["account", "recover", "--product", "nova", "--apply"] {
+                    novaRecoveryRequired = false
+                    return Data(#"{"status":"ok","recovered":true,"resolution":"target_confirmed_committed"}"#.utf8)
+                }
+                return Data(#"{"status":"ok"}"#.utf8)
+            }
+
+            await dynStore.refreshDynamicAgentAccounts(agentId: "nova")
+            expect(dynStore.dynamicAgentAccounts["nova"]?.slots.count == 1 &&
+                   dynStore.dynamicAgentAccounts["nova"]?.selected_slot == "A",
+                   "refreshDynamicAgentAccounts loads dynamic agent slots and active slot")
+
+            let saveRes = await dynStore.saveDynamicAgentAccount(
+                agentId: "nova",
+                slot: "B",
+                rawPayloadJSON: #"{"token":"nova-token-b"}"#
+            )
+            if case .failure(let err) = saveRes { expect(false, "saveDynamicAgentAccount failed: \(err)") }
+            expect(dynStore.dynamicAgentAccounts["nova"]?.slots.map(\.slot_id) == ["A", "B"],
+                   "saveDynamicAgentAccount adds slot B and refreshes dynamic workspace")
+
+            let swRes = await dynStore.switchDynamicAgentAccount(
+                agentId: "nova",
+                slot: "B",
+                clientId: "desktop",
+                launchAfter: false
+            )
+            if case .failure(let err) = swRes { expect(false, "switchDynamicAgentAccount failed: \(err)") }
+            expect(dynStore.dynamicAgentAccounts["nova"]?.selected_slot == "B",
+                   "switchDynamicAgentAccount updates active slot to B")
+
+            let checkNovaA = await dynStore.checkDynamicAgentSlotPassport(agentId: "nova", slot: "A")
+            let bindNovaRes = await dynStore.bindDynamicAgentSlotPassport(
+                agentId: "nova",
+                slot: "A",
+                ipPolicy: "exact_ip",
+                expectation: checkNovaA?.write_expectation
+            )
+            if case .failure(let err) = bindNovaRes { expect(false, "bindDynamicAgentSlotPassport failed: \(err)") }
+            expect(dynStore.dynamicAgentAccounts["nova"]?.slots.first(where: { $0.slot_id == "A" })?.slot_passport != nil,
+                   "bindDynamicAgentSlotPassport binds dedicated environment passport on dynamic agent slot A")
+
+            // Cancel confirmation must fail closed without invoking `account unbind-env`
+            dynStore.beginDynamicAgentDestructiveConfirmation(agentId: "nova", slot: "A", actions: [.cleanupEnvironment])
+            dynStore.cancelDynamicAgentDestructiveConfirmation(agentId: "nova", slot: "A", actions: [.cleanupEnvironment])
+            let cancelledNovaEnv = await dynStore.unbindDynamicAgentSlotPassport(agentId: "nova", slot: "A")
+            if case .success = cancelledNovaEnv {
+                expect(false, "cancelled dynamic destructive confirmation must fail closed")
+            }
+
+            // Re-open confirmation and execute `unbindDynamicAgentSlotPassport` + `unbindDynamicAgentSlot`
+            dynStore.beginDynamicAgentDestructiveConfirmation(agentId: "nova", slot: "A", actions: [.cleanupEnvironment])
+            let okUnbindEnv = await dynStore.unbindDynamicAgentSlotPassport(agentId: "nova", slot: "A")
+            if case .failure(let err) = okUnbindEnv { expect(false, "unbindDynamicAgentSlotPassport failed: \(err)") }
+
+            dynStore.beginDynamicAgentDestructiveConfirmation(agentId: "nova", slot: "A", actions: [.unbindArchive])
+            let okUnbindSlot = await dynStore.unbindDynamicAgentSlot(agentId: "nova", slot: "A", purgeLiveLogin: false)
+            if case .failure(let err) = okUnbindSlot { expect(false, "unbindDynamicAgentSlot failed: \(err)") }
+            expect(dynStore.dynamicAgentAccounts["nova"]?.slots.map(\.slot_id) == ["B"],
+                   "unbindDynamicAgentSlot removes slot A after verified destructive confirmation")
+
+            novaRecoveryRequired = true
+            await dynStore.refreshDynamicAgentAccounts(agentId: "nova")
+            expect(dynStore.dynamicAgentAccounts["nova"]?.recovery_required == true,
+                   "dynamic workspace reflects recovery_required state")
+            let recRes = await dynStore.recoverDynamicAgentTransactions(agentId: "nova")
+            if case .failure(let err) = recRes { expect(false, "recoverDynamicAgentTransactions failed: \(err)") }
+            expect(dynStore.dynamicAgentAccounts["nova"]?.recovery_required == false &&
+                   novaCommands.contains(["account", "recover", "--product", "nova", "--apply"]),
+                   "recoverDynamicAgentTransactions invokes watch-engine account recover --product nova --apply")
+        }
+
         print("SwitcherStore: \(checks) isolated assertions passed")
     }
 }

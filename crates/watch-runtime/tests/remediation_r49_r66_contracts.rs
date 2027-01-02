@@ -942,8 +942,14 @@ impl AgentConversationAdapter for FixtureConversations {
     fn agent_id(&self) -> &'static str {
         FIXTURE_AGENT.id
     }
-    fn slot_data_domain(&self, slot: &str) -> String {
-        format!("fixture_agent:slot:{slot}")
+    fn slot_data_domain(&self, store: &StateStore, slot: &str) -> String {
+        agent_watch_runtime::conversation_sync::canonicalize_physical_data_domain(
+            &store
+                .paths
+                .base()
+                .join(format!("fixture-conv-dir-{slot}"))
+                .to_string_lossy(),
+        )
     }
     fn is_target_view_readable(&self, _: &StateStore, _: &str) -> bool {
         true
@@ -975,7 +981,7 @@ impl AgentConversationAdapter for FixtureConversations {
         if let Ok(bytes) = fs::read(file) {
             Ok(TargetWorkspaceProbe::Present(
                 TargetConversationWorkspaceState {
-                    effective_data_domain: self.slot_data_domain(slot),
+                    effective_data_domain: self.slot_data_domain(store, slot),
                     archive_digest: Some(agent_watch_runtime::storage::sha256(&bytes)),
                     active_workspace_mounted_for_target: false,
                     active_identity_verified_for_target: true,
@@ -986,7 +992,7 @@ impl AgentConversationAdapter for FixtureConversations {
             ))
         } else {
             Ok(TargetWorkspaceProbe::Missing {
-                effective_data_domain: self.slot_data_domain(slot),
+                effective_data_domain: self.slot_data_domain(store, slot),
                 active_mounted_for_target: false,
                 active_identity_verified: true,
                 supports_safe_append: false,

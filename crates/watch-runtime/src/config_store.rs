@@ -55,7 +55,9 @@ impl ConfigStore {
         self.storage.guarded(&path)?;
         match std::fs::symlink_metadata(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                Config::from_value(serde_json::json!({}))
+                // R88: When no `config.json` exists yet, all read/matrix/runtime entrypoints
+                // share one read-only capability-driven Schema-4 baseline (zero disk writes).
+                Ok(Config::default_for_new_install())
             }
             Ok(meta)
                 if meta.is_file()
@@ -379,33 +381,59 @@ impl ConfigStore {
         filter_agent: Option<&str>,
         filter_policy: Option<&str>,
     ) -> Result<agent_watch_core::config::PolicyMatrixProjection> {
-        let cfg = self.load()?;
-        cfg.query_policy_matrix(
+        self.query_policy_matrix_in(
             agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
             filter_agent,
             filter_policy,
         )
     }
 
+    pub fn query_policy_matrix_in(
+        &self,
+        catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+        filter_agent: Option<&str>,
+        filter_policy: Option<&str>,
+    ) -> Result<agent_watch_core::config::PolicyMatrixProjection> {
+        let cfg = self.load()?;
+        cfg.query_policy_matrix(catalog, filter_agent, filter_policy)
+    }
+
     pub fn preview_policy_changes(
         &self,
         request: &agent_watch_core::config::PolicyEditRequest,
     ) -> Result<agent_watch_core::config::PolicyEditPreview> {
-        let cfg = self.load()?;
-        agent_watch_core::config::preview_policy_edit(
-            &cfg,
+        self.preview_policy_changes_in(
             agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
             request,
         )
+    }
+
+    pub fn preview_policy_changes_in(
+        &self,
+        catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+        request: &agent_watch_core::config::PolicyEditRequest,
+    ) -> Result<agent_watch_core::config::PolicyEditPreview> {
+        let cfg = self.load()?;
+        agent_watch_core::config::preview_policy_edit(&cfg, catalog, request)
     }
 
     pub fn apply_policy_changes(
         &self,
         commit: &agent_watch_core::config::PolicyEditCommitRequest,
     ) -> Result<(Config, agent_watch_core::config::PolicyEditCommitReceipt)> {
+        self.apply_policy_changes_in(
+            agent_watch_core::microkernel_catalog::CatalogRegistry::production(),
+            commit,
+        )
+    }
+
+    pub fn apply_policy_changes_in(
+        &self,
+        catalog: &agent_watch_core::microkernel_catalog::CatalogRegistry,
+        commit: &agent_watch_core::config::PolicyEditCommitRequest,
+    ) -> Result<(Config, agent_watch_core::config::PolicyEditCommitReceipt)> {
         let _lock = self.storage.lock("operation", None)?;
         let current = self.load()?;
-        let catalog = agent_watch_core::microkernel_catalog::CatalogRegistry::production();
         let (updated, receipt) =
             agent_watch_core::config::commit_policy_edit(&current, catalog, commit)?;
         if !receipt.noop {
@@ -500,7 +528,7 @@ impl ConfigStore {
         let raw_before = self.storage.read_json(
             &self.storage.paths.config(), serde_json::json!({}),
         )?;
-        let mut previous = match Config::from_value(raw_before.clone()) {
+        let previous = match Config::from_value(raw_before.clone()) {
             Ok(config) => config,
             Err(error) if confirmation.is_none() => {
                 // Keep the original ability to repair invalid stored config
@@ -526,21 +554,6 @@ impl ConfigStore {
                     }
                 }
             }
-        }
-        let new_install_defaults = Config::default_for_new_install();
-        let matches_schema4_new_install = incoming.get("schema").and_then(Value::as_u64)
-            == Some(4)
-            && incoming.get("network_backend").and_then(Value::as_str) == Some("pf_kernel")
-            && incoming
-                .get("force_approved_cells")
-                .unwrap_or(&serde_json::json!({}))
-                == &serde_json::json!(new_install_defaults.force_approved_cells)
-            && incoming
-                .get("policy_cells")
-                .unwrap_or(&serde_json::json!({}))
-                == &serde_json::json!(new_install_defaults.policy_cells);
-        if !config_existed && matches_schema4_new_install {
-            previous = new_install_defaults;
         }
         if incoming.get("gpt_force_approved_v1")
             .is_some_and(|v| v != &serde_json::json!(previous.gpt_force_approved_v1))

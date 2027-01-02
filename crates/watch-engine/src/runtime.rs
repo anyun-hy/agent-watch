@@ -1432,7 +1432,7 @@ pub fn dispatch_operations(request: &Request, paths: Paths) -> Result<Option<Ope
             let mut runtime_pair = Some((desktop, host));
             let res = agent_watch_runtime::account_engine::UnifiedSlotEngine::execute_switch_with_driver_in(
                 &storage,
-                assembly.catalog,
+                &assembly.catalog,
                 &assembly.account_adapters,
                 &assembly.phase_handlers,
                 &assembly.conversation_adapters,
@@ -1930,7 +1930,7 @@ pub(crate) fn verified_engine_switch_registry() -> Result<&'static EngineSwitchA
     let assembly = agent_watch_runtime::phase_executor::VerifiedRuntimeAssembly::production();
     let switch_ids = reg.registered_agent_ids();
     agent_watch_runtime::phase_executor::verify_two_axis_runtime_assembly_with_switches(
-        assembly.catalog,
+        &assembly.catalog,
         &assembly.account_adapters,
         &assembly.conversation_adapters,
         &assembly.phase_handlers,

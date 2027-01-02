@@ -405,8 +405,18 @@ impl AgentConversationAdapter for FourthConversationAdapter {
     fn agent_id(&self) -> &'static str {
         self.agent_id
     }
-    fn slot_data_domain(&self, slot: &str) -> String {
-        format!("{}:slot:{}", self.agent_id, slot.to_ascii_lowercase())
+    fn slot_data_domain(&self, store: &StateStore, slot: &str) -> String {
+        agent_watch_runtime::conversation_sync::canonicalize_physical_data_domain(
+            &store
+                .paths
+                .base()
+                .join(format!(
+                    "r67-conv-dir-{}-{}",
+                    self.agent_id,
+                    slot.to_ascii_lowercase()
+                ))
+                .to_string_lossy(),
+        )
     }
     fn is_target_view_readable(&self, _: &StateStore, _: &str) -> bool {
         true
@@ -437,7 +447,7 @@ impl AgentConversationAdapter for FourthConversationAdapter {
         target_local_conv_id: &str,
     ) -> Result<TargetWorkspaceProbe> {
         let p = self.file_path(store, target_slot, target_local_conv_id);
-        let dom = self.slot_data_domain(target_slot);
+        let dom = self.slot_data_domain(store, target_slot);
         if !p.is_file() {
             return Ok(TargetWorkspaceProbe::Missing {
                 effective_data_domain: dom,

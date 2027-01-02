@@ -83,7 +83,7 @@ struct AccountsPlatformSwitcherBar: View {
         let codexInfo = slotMetaAndBadge(for: .openAI)
         let agyInfo = antigravityMetaAndBadge
         let extraAgents = store.policyMatrix.agents.filter {
-            $0.supports_accounts && $0.monitoredProduct == nil
+            $0.monitoredProduct == nil
         }
 
         HStack(spacing: 8) {
@@ -118,12 +118,29 @@ struct AccountsPlatformSwitcherBar: View {
             }
 
             ForEach(extraAgents) { extra in
+                let dynState = store.dynamicAgentAccounts[extra.agent_id]
+                let storedCount = dynState?.slots.count ?? 0
+                let dynMeta: String = {
+                    if !extra.supports_accounts {
+                        return extra.agent_id
+                    }
+                    if dynState?.recovery_required == true {
+                        return "事务待恢复"
+                    }
+                    if let sel = dynState?.selected_slot {
+                        let email = dynState?.slots.first(where: { $0.slot_id == sel })?.email ?? sel
+                        return "槽位 \(sel) · \(email)"
+                    }
+                    return "槽位待命"
+                }()
+                let dynBadge: String = extra.supports_accounts ? "\(storedCount) 个账号" : extra.agent_id
+                let dynColor: Color = dynState?.recovery_required == true ? p.amber : p.secondary
                 platformRailCard(
                     tabId: extra.agent_id,
                     title: extra.display_name,
-                    meta: "槽位待命",
-                    badgeText: extra.agent_id,
-                    badgeColor: p.secondary
+                    meta: dynMeta,
+                    badgeText: dynBadge,
+                    badgeColor: dynColor
                 ) {
                     Image(systemName: "terminal")
                         .font(.system(size: 14, weight: .semibold))

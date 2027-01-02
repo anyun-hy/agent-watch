@@ -995,6 +995,134 @@ struct SwitcherAccountSlot: Decodable, Identifiable, Equatable {
     var archive_revision: UInt64? = nil
 }
 
+struct DynamicAgentStoredSlotItem: Decodable, Identifiable, Equatable {
+    let slot_id: String
+    let archive_id: String
+    let revision: UInt64
+    let stored: Bool
+    var email: String? = nil
+    var plan_type: String? = nil
+    var slot_passport: SlotPassportModel? = nil
+
+    var id: String { slot_id }
+}
+
+struct DynamicAgentAccountState: Equatable {
+    let agent_id: String
+    var index_revision: UInt64
+    var selected_slot: String?
+    var live_identity: String?
+    var next_free_slot: String?
+    var recovery_required: Bool
+    var slot_capacity_reached: Bool
+    var slots: [DynamicAgentStoredSlotItem]
+
+    static func parse(agentId: String, raw: [String: Any]) -> DynamicAgentAccountState {
+        let indexRev = (raw["index_revision"] as? NSNumber)?.uint64Value ?? 0
+        let selected = (raw["selected_slot"] as? String)
+            ?? (raw["selected"] as? String)
+            ?? (raw["current"] as? String)
+        let liveId = raw["live_identity"] as? String
+        let nextFree = raw["next_free_slot"] as? String
+        let recoveryReq = (raw["recovery_required"] as? Bool) ?? false
+        let capReached = (raw["slot_capacity_reached"] as? Bool) ?? false
+
+        var passportBySlot: [String: SlotPassportModel] = [:]
+        for arrKey in ["accounts", "slots"] {
+            if let rows = raw[arrKey] as? [[String: Any]] {
+                for row in rows {
+                    guard let s = (row["slot"] as? String) ?? (row["id"] as? String),
+                          let ppObj = row["slot_passport"],
+                          !(ppObj is NSNull),
+                          let ppData = try? JSONSerialization.data(withJSONObject: ppObj),
+                          let pp = try? JSONDecoder().decode(SlotPassportModel.self, from: ppData) else {
+                        continue
+                    }
+                    passportBySlot[s.uppercased()] = pp
+                }
+            }
+        }
+
+        var parsedSlots: [DynamicAgentStoredSlotItem] = []
+        if let storedArr = raw["stored_slots"] as? [[String: Any]] {
+            for entry in storedArr {
+                guard let slotId = (entry["slot_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !slotId.isEmpty,
+                      let archiveId = entry["archive_id"] as? String else {
+                    continue
+                }
+                let rev = (entry["revision"] as? NSNumber)?.uint64Value ?? 1
+                let stored = (entry["stored"] as? Bool) ?? true
+                guard stored else { continue }
+                let email = entry["email"] as? String
+                let plan = entry["plan_type"] as? String
+                let normSlot = slotId.uppercased()
+                parsedSlots.append(
+                    DynamicAgentStoredSlotItem(
+                        slot_id: normSlot,
+                        archive_id: archiveId,
+                        revision: rev,
+                        stored: stored,
+                        email: email,
+                        plan_type: plan,
+                        slot_passport: passportBySlot[normSlot]
+                    )
+                )
+            }
+        } else if let rows = raw["accounts"] as? [[String: Any]] {
+            for row in rows {
+                let stored = (row["stored"] as? Bool) ?? (row["saved"] as? Bool) ?? false
+                guard stored,
+                      let s = ((row["slot"] as? String) ?? (row["id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !s.isEmpty else {
+                    continue
+                }
+                let normSlot = s.uppercased()
+                let arc = (row["archive_id"] as? String) ?? ""
+                let rev = (row["archive_revision"] as? NSNumber)?.uint64Value ?? 1
+                let email = (row["email"] as? String) ?? (row["account_label"] as? String)
+                let plan = row["plan_type"] as? String
+                parsedSlots.append(
+                    DynamicAgentStoredSlotItem(
+                        slot_id: normSlot,
+                        archive_id: arc,
+                        revision: rev,
+                        stored: true,
+                        email: email,
+                        plan_type: plan,
+                        slot_passport: passportBySlot[normSlot]
+                    )
+                )
+            }
+        }
+        parsedSlots.sort { (SwitcherStore.slotLetterToIndex($0.slot_id) ?? 9999) < (SwitcherStore.slotLetterToIndex($1.slot_id) ?? 9999) }
+
+        return DynamicAgentAccountState(
+            agent_id: agentId,
+            index_revision: indexRev,
+            selected_slot: selected?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? selected?.uppercased() : nil,
+            live_identity: liveId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? liveId : nil,
+            next_free_slot: nextFree?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? nextFree?.uppercased() : nil,
+            recovery_required: recoveryReq,
+            slot_capacity_reached: capReached,
+            slots: parsedSlots
+        )
+    }
+
+    var unassignedLiveIdentity: String? {
+        guard let live = live_identity, !live.isEmpty else { return nil }
+        if let sel = selected_slot,
+           let active = slots.first(where: { $0.slot_id == sel }),
+           (active.email == live || active.archive_id == live) {
+            return nil
+        }
+        if slots.contains(where: { $0.email == live }) && selected_slot != nil {
+            return nil
+        }
+        return live
+    }
+}
+
 struct ProductHealthCheckItem: Decodable, Identifiable, Equatable {
     let id: String
     let title: String
@@ -1542,6 +1670,9 @@ final class SwitcherStore: ObservableObject {
     @Published private(set) var antigravityAccountsError: String?
     @Published var antigravityFeedback: String = ""
     @Published private(set) var switchingAntigravityAccountID: String?
+    @Published private(set) var dynamicAgentAccounts: [String: DynamicAgentAccountState] = [:]
+    @Published private(set) var dynamicAgentFeedback: [String: String] = [:]
+    @Published private(set) var dynamicAgentFeedbackIsError: [String: Bool] = [:]
     private struct CachedSlotPassportVerdict {
         let passed: Bool
         let egressIP: String
@@ -1837,7 +1968,7 @@ final class SwitcherStore: ObservableObject {
         return trimmed.utf8.allSatisfy { $0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "Z") }
     }
 
-    static func slotLetterToIndex(_ raw: String) -> Int? {
+    nonisolated static func slotLetterToIndex(_ raw: String) -> Int? {
         let u = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let bytes = Array(u.utf8)
         if bytes.count == 1, bytes[0] >= UInt8(ascii: "A"), bytes[0] <= UInt8(ascii: "Z") {
@@ -2114,6 +2245,9 @@ final class SwitcherStore: ObservableObject {
         if antigravityAccounts?.recovery_required == true {
             await perform(["account", "recover", "--product", "antigravity", "--apply"])
         }
+        for (dynAgentId, dynState) in dynamicAgentAccounts where dynState.recovery_required {
+            _ = await recoverDynamicAgentTransactions(agentId: dynAgentId)
+        }
         await refreshChatGPTAccounts()
         await refreshAntigravityAccounts()
     }
@@ -2204,10 +2338,19 @@ final class SwitcherStore: ObservableObject {
         ])
     }
 
+    private func runMatrixCommand(_ args: [String], input: Data) async throws -> Data {
+        if isFixture, let configurationCommandFixture {
+            return try await configurationCommandFixture(args, input)
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            try SwitcherCommandRunner.run(args, input: input)
+        }.value
+    }
+
     func applyMatrixCellPatches(_ patches: [MatrixCellPatchPayload]) async {
         guard !patches.isEmpty, !busy, !releasingPfLock else { return }
         let scope = MatrixEditScopePayload.cells(patches)
-        if isFixture {
+        if isFixture && configurationCommandFixture == nil {
             applyFixtureMatrixScope(scope)
             return
         }
@@ -2218,9 +2361,7 @@ final class SwitcherStore: ObservableObject {
                 scope: scope
             )
             let reqData = try JSONEncoder().encode(previewReq)
-            let previewRespData = try await Task.detached(priority: .userInitiated) {
-                try SwitcherCommandRunner.run(["config", "preview-cells"], input: reqData)
-            }.value
+            let previewRespData = try await runMatrixCommand(["config", "preview-cells"], input: reqData)
             let previewRaw = try JSONSerialization.jsonObject(with: previewRespData) as? [String: Any] ?? [:]
             if previewRaw["status"] as? String == "error" {
                 failure = true
@@ -2277,7 +2418,7 @@ final class SwitcherStore: ObservableObject {
     }
 
     private func requestMatrixProposalSheet(scope: MatrixEditScopePayload, title: String, subtitle: String) async {
-        if isFixture {
+        if isFixture && configurationCommandFixture == nil {
             let preview = buildFixturePreview(scope: scope)
             activeMatrixPreview = MatrixPendingProposal(title: title, subtitle: subtitle, scope: scope, preview: preview)
             return
@@ -2289,9 +2430,7 @@ final class SwitcherStore: ObservableObject {
                 scope: scope
             )
             let reqData = try JSONEncoder().encode(previewReq)
-            let respData = try await Task.detached(priority: .userInitiated) {
-                try SwitcherCommandRunner.run(["config", "preview-cells"], input: reqData)
-            }.value
+            let respData = try await runMatrixCommand(["config", "preview-cells"], input: reqData)
             let raw = try JSONSerialization.jsonObject(with: respData) as? [String: Any] ?? [:]
             if raw["status"] as? String == "error" {
                 failure = true
@@ -2314,7 +2453,7 @@ final class SwitcherStore: ObservableObject {
 
     func commitMatrixProposal(_ proposal: MatrixPendingProposal, confirmedForceCells: Set<String>) async {
         guard !busy, !releasingPfLock else { return }
-        if isFixture {
+        if isFixture && configurationCommandFixture == nil {
             applyFixtureMatrixScope(proposal.scope)
             activeMatrixPreview = nil
             activeRowBatchPolicyId = nil
@@ -2345,9 +2484,7 @@ final class SwitcherStore: ObservableObject {
                 confirmed_force_cells: confirmedForceCells
             )
             let payload = try JSONEncoder().encode(commitReq)
-            let respData = try await Task.detached(priority: .userInitiated) {
-                try SwitcherCommandRunner.run(["config", "apply-cells", "--apply"], input: payload)
-            }.value
+            let respData = try await runMatrixCommand(["config", "apply-cells", "--apply"], input: payload)
             let raw = try JSONSerialization.jsonObject(with: respData) as? [String: Any] ?? [:]
             if raw["status"] as? String == "error" {
                 failure = true
@@ -4625,6 +4762,413 @@ final class SwitcherStore: ObservableObject {
 
     func isLaunchingBrowser(_ product: MonitoredProduct, slot: String) -> Bool {
         launchingBrowserSlot == "\(product.rawValue):\(slot)" || launchingBrowserSlot == slot
+    }
+
+    // MARK: - Generic Dynamic Registered Agent Account Workspace Operations (R89)
+
+    func setDynamicAgentNotice(_ agentId: String, _ text: String?, isError: Bool = false) {
+        dynamicAgentFeedback[agentId] = text
+        dynamicAgentFeedbackIsError[agentId] = isError && (text?.isEmpty == false)
+    }
+
+    func refreshDynamicAgentAccounts(agentId: String) async {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !norm.isEmpty else { return }
+        if isFixture && accountCommandFixture == nil {
+            if dynamicAgentAccounts[norm] == nil {
+                dynamicAgentAccounts[norm] = DynamicAgentAccountState(
+                    agent_id: norm,
+                    index_revision: 1,
+                    selected_slot: nil,
+                    live_identity: nil,
+                    next_free_slot: "A",
+                    recovery_required: false,
+                    slot_capacity_reached: false,
+                    slots: []
+                )
+            }
+            return
+        }
+        do {
+            let data = try await accountCommand(["account", "status", "--product", norm])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            var parsed = DynamicAgentAccountState.parse(agentId: norm, raw: raw)
+            for idx in parsed.slots.indices where parsed.slots[idx].slot_passport == nil {
+                if let check = await checkDynamicAgentSlotPassport(agentId: norm, slot: parsed.slots[idx].slot_id),
+                   let pp = check.slot_passport {
+                    parsed.slots[idx].slot_passport = pp
+                }
+            }
+            dynamicAgentAccounts[norm] = parsed
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+        }
+    }
+
+    func checkDynamicAgentSlotPassport(
+        agentId: String,
+        slot: String,
+        liveIntel: IpIntelReport? = nil
+    ) async -> SlotPassportCheckResponse? {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !norm.isEmpty else { return nil }
+        let envGeo = currentEnvironment?.display_facts?.online?.geo
+        let envIP = currentEnvironment?.egress_reference?.ip ?? envGeo?.ip
+        if isFixture && accountCommandFixture == nil {
+            let obs = LiveSlotObservationModel(
+                egress_ip: envIP,
+                egress_country: currentEnvironment?.egress_reference?.country ?? envGeo?.country,
+                egress_city: envGeo?.city ?? liveIntel?.city,
+                egress_region: envGeo?.region ?? liveIntel?.region,
+                egress_asn: liveIntel?.asn.map { "AS\($0)" },
+                is_hosting: liveIntel?.is_datacenter ?? false,
+                system_timezone: TimeZone.current.identifier,
+                system_locale: Locale.current.identifier,
+                vpn_mode: "external",
+                active_node_name: nil,
+                active_managed_node_id: nil
+            )
+            let row = dynamicAgentAccounts[norm]?.slots.first(where: { $0.slot_id == slot.uppercased() })
+            return SlotPassportCheckResponse(
+                status: "ok",
+                product: norm,
+                slot: slot.uppercased(),
+                configured: row?.slot_passport?.enabled == true,
+                passed: true,
+                slot_passport: row?.slot_passport,
+                verdict: .init(configured: row?.slot_passport?.enabled == true, passed: true, ip_policy: row?.slot_passport?.ip_policy ?? "none", subnet_note: nil, blockers: [], summary: "隔离样本预览"),
+                observation: obs,
+                write_expectation: row.map {
+                    SlotEnvironmentWriteExpectation(
+                        expected_archive_id: $0.archive_id,
+                        expected_archive_revision: $0.revision,
+                        expected_environment_revision: $0.slot_passport?.environment_revision ?? 0
+                    )
+                }
+            )
+        }
+        do {
+            var extra: [String: Any] = [:]
+            if let ip = envIP, !ip.isEmpty { extra["ip"] = ip }
+            if let cc = currentEnvironment?.egress_reference?.country ?? envGeo?.country, !cc.isEmpty {
+                extra["country"] = cc
+            }
+            if let reg = envGeo?.region, !reg.isEmpty { extra["region"] = reg }
+            if let c = envGeo?.city, !c.isEmpty { extra["city"] = c }
+            if let r = liveIntel, r.isComplete, (envIP == nil || r.ip == envIP) {
+                if extra["region"] == nil, let reg = r.region, !reg.isEmpty { extra["region"] = reg }
+                if extra["city"] == nil, let c = r.city, !c.isEmpty { extra["city"] = c }
+                if let asn = r.asn { extra["asn"] = "AS\(asn)" }
+                if r.is_datacenter == true || r.is_proxy == true || r.is_tor == true {
+                    extra["is_hosting"] = true
+                }
+            }
+            let inputData = extra.isEmpty ? nil : (try? JSONSerialization.data(withJSONObject: extra))
+            let data = try await accountCommand(
+                ["account", "check-slot", slot, "--product", norm],
+                input: inputData
+            )
+            return try JSONDecoder().decode(SlotPassportCheckResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func saveDynamicAgentAccount(
+        agentId: String,
+        slot: String?,
+        rawPayloadJSON: String? = nil
+    ) async -> Result<String, Error> {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !norm.isEmpty else {
+            return .failure(NSError(domain: "Switcher", code: 2, userInfo: [NSLocalizedDescriptionKey: "缺少目标产品标识。"]))
+        }
+        do {
+            var args = ["account", "save"]
+            if let s = slot?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                args.append(s.uppercased())
+            }
+            args += ["--product", norm, "--apply"]
+            var inputData: Data? = nil
+            if let raw = rawPayloadJSON?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                _ = try JSONSerialization.jsonObject(with: Data(raw.utf8))
+                inputData = Data(raw.utf8)
+            }
+            let data = try await accountCommand(args, input: inputData)
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let obj = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let savedSlot = (obj["slot"] as? String) ?? (obj["account"] as? String) ?? slot ?? ""
+            let msg = (obj["message"] as? String) ?? "已保存 \(norm) 账号至槽位 \(savedSlot)。"
+            setDynamicAgentNotice(norm, msg, isError: false)
+            await refreshDynamicAgentAccounts(agentId: norm)
+            return .success(msg)
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
+    }
+
+    func switchDynamicAgentAccount(
+        agentId: String,
+        slot: String,
+        clientId: String?,
+        launchAfter: Bool = false
+    ) async -> Result<String, Error> {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normSlot = slot.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        do {
+            var args = ["account", "switch", normSlot, "--product", norm]
+            if let cid = clientId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
+                args += ["--client", cid]
+            }
+            if !launchAfter {
+                args.append("--no-launch")
+            }
+            args += ["--apply", "--ack-unverified-version"]
+            let data = try await accountCommand(args)
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let obj = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = Self.accountActionMessage(obj, fallback: "已切换 \(norm) 至槽位 \(normSlot)。")
+            setDynamicAgentNotice(norm, msg, isError: false)
+            await refreshDynamicAgentAccounts(agentId: norm)
+            return .success(msg)
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
+    }
+
+    func beginDynamicAgentDestructiveConfirmation(
+        agentId: String,
+        slot: String?,
+        actions: [DestructiveAccountAction]
+    ) {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !norm.isEmpty else { return }
+        if isFixture && accountCommandFixture == nil { return }
+        let normSlot = slot?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let state = dynamicAgentAccounts[norm]
+        let row = normSlot.flatMap { s in state?.slots.first(where: { $0.slot_id == s }) }
+        let visible = (
+            index: state?.index_revision,
+            live: state?.live_identity,
+            id: row?.archive_id,
+            revision: row?.revision,
+            environment: row?.slot_passport?.environment_revision ?? 0
+        )
+        for action in actions {
+            let key = AccountDestructiveRequestBuilder.key(norm, slot: normSlot, action: action)
+            destructiveConfirmationTasks[key]?.cancel()
+            destructiveConfirmationTasks[key] = Task { [weak self] in
+                guard let self else { throw CancellationError() }
+                let args = AccountDestructiveRequestBuilder.prepareArgs(norm, slot: normSlot, action: action)
+                let data = try await self.accountCommand(args)
+                let prepared = try AccountDestructiveRequestBuilder.decode(DesktopAccountCapture.checkedReceipt(data))
+                let checksLive = action == .clearUnassignedLive || action == .unbindAndPurgeLive || action == .overwriteArchive
+                guard self.isFixture || (visible.index != nil
+                    && prepared.expectedIndexRevision == visible.index
+                    && prepared.expectedArchiveId == visible.id
+                    && prepared.expectedArchiveRevision == visible.revision
+                    && (action != .cleanupEnvironment || prepared.expectedEnvironmentRevision == visible.environment)
+                    && (!checksLive || (visible.live != nil && prepared.expectedLiveIdentity == visible.live))) else {
+                    throw NSError(domain: "Switcher", code: 5, userInfo: [NSLocalizedDescriptionKey: "显示的账号或登录状态已变更，请刷新账号页并重新确认。"])
+                }
+                return prepared
+            }
+        }
+    }
+
+    func cancelDynamicAgentDestructiveConfirmation(
+        agentId: String,
+        slot: String?,
+        actions: [DestructiveAccountAction]
+    ) {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normSlot = slot?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        for action in actions {
+            let key = AccountDestructiveRequestBuilder.key(norm, slot: normSlot, action: action)
+            destructiveConfirmationTasks.removeValue(forKey: key)?.cancel()
+        }
+    }
+
+    /// Uses the snapshot associated with the displayed action (generic by `agentId`).
+    private func destructiveConfirmationPayload(
+        agentId: String,
+        slot: String?,
+        action: DestructiveAccountAction
+    ) async throws -> Data {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normSlot = slot?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let key = AccountDestructiveRequestBuilder.key(norm, slot: normSlot, action: action)
+        let captured = destructiveConfirmationTasks.removeValue(forKey: key)
+        let slotPrefix = "\(norm)|\(normSlot ?? "")|"
+        for sibling in Array(destructiveConfirmationTasks.keys) where sibling.hasPrefix(slotPrefix) {
+            destructiveConfirmationTasks.removeValue(forKey: sibling)?.cancel()
+        }
+        guard let captured else {
+            throw NSError(domain: "Switcher", code: 5, userInfo: [NSLocalizedDescriptionKey: "确认快照已缺失，请重新打开确认。"])
+        }
+        return try await AccountDestructiveRequestBuilder.encode(captured.value)
+    }
+
+    func bindDynamicAgentSlotPassport(
+        agentId: String,
+        slot: String,
+        ipPolicy: String,
+        ipIntelReport: IpIntelReport? = nil,
+        liveObservation: LiveSlotObservationModel? = nil,
+        expectation: SlotEnvironmentWriteExpectation?
+    ) async -> Result<String, Error> {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normSlot = slot.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        do {
+            guard let expectation else {
+                throw NSError(domain: "Switcher", code: 5, userInfo: [NSLocalizedDescriptionKey: "请重新核对账号归档后打开环境编辑。"])
+            }
+            var payload: [String: Any] = [
+                "ip_policy": ipPolicy,
+                "expected_archive_id": expectation.expected_archive_id,
+                "expected_archive_revision": expectation.expected_archive_revision,
+                "expected_environment_revision": expectation.expected_environment_revision
+            ]
+            let liveIP = liveObservation?.egress_ip ?? currentEnvironment?.egress_reference?.ip
+            let obsCity = liveObservation?.egress_city?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let geoCity = currentEnvironment?.display_facts?.online?.geo?.city?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasAuthoritativeCity = (obsCity?.isEmpty == false) || (geoCity?.isEmpty == false)
+            if let r = ipIntelReport, r.isComplete, (liveIP == nil || r.ip == liveIP) {
+                if !hasAuthoritativeCity,
+                   let city = r.city?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !city.isEmpty {
+                    payload["bound_city"] = city
+                }
+                if let region = r.region?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !region.isEmpty {
+                    payload["bound_region"] = region
+                }
+                if let asn = r.asn { payload["bound_asn"] = "AS\(asn)" }
+                if let isp = r.company_name ?? r.asOrganization, !isp.isEmpty { payload["bound_isp"] = isp }
+            }
+            if payload["bound_region"] == nil,
+               let region = (liveObservation?.egress_region ?? currentEnvironment?.display_facts?.online?.geo?.region)?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !region.isEmpty {
+                payload["bound_region"] = region
+            }
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let data = try await accountCommand(
+                ["account", "bind-env", normSlot, "--product", norm, "--apply"],
+                input: body
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已保存 \(norm) 槽位 \(normSlot) 专属环境绑定。"
+            setDynamicAgentNotice(norm, msg, isError: false)
+            await refreshDynamicAgentAccounts(agentId: norm)
+            return .success(msg)
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
+    }
+
+    func unbindDynamicAgentSlotPassport(
+        agentId: String,
+        slot: String
+    ) async -> Result<String, Error> {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normSlot = slot.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        do {
+            let confirmation = try await destructiveConfirmationPayload(
+                agentId: norm,
+                slot: normSlot,
+                action: .cleanupEnvironment
+            )
+            let data = try await accountCommand(
+                ["account", "unbind-env", normSlot, "--product", norm, "--apply"],
+                input: confirmation
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已解除 \(norm) 槽位 \(normSlot) 专属环境绑定。"
+            setDynamicAgentNotice(norm, msg, isError: false)
+            await refreshDynamicAgentAccounts(agentId: norm)
+            return .success(msg)
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
+    }
+
+    func unbindDynamicAgentSlot(
+        agentId: String,
+        slot: String,
+        purgeLiveLogin: Bool = false
+    ) async -> Result<String, Error> {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normSlot = slot.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        do {
+            var args = ["account", "unbind", normSlot, "--product", norm, "--apply"]
+            if purgeLiveLogin {
+                args.append("--purge-live")
+            }
+            let confirmation = try await destructiveConfirmationPayload(
+                agentId: norm,
+                slot: normSlot,
+                action: purgeLiveLogin ? .unbindAndPurgeLive : .unbindArchive
+            )
+            let data = try await accountCommand(args, input: confirmation)
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已解除 \(norm) 槽位 \(normSlot) 账号归档。"
+            setDynamicAgentNotice(norm, msg, isError: false)
+            await refreshDynamicAgentAccounts(agentId: norm)
+            return .success(msg)
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
+    }
+
+    func clearDynamicAgentLiveLogin(agentId: String) async -> Result<String, Error> {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let confirmation = try await destructiveConfirmationPayload(
+                agentId: norm,
+                slot: nil,
+                action: .clearUnassignedLive
+            )
+            let data = try await accountCommand(
+                ["account", "clear-live", "--product", norm, "--apply"],
+                input: confirmation
+            )
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let msg = (raw["message"] as? String) ?? "已安全清除 \(norm) 未归槽本机登录态。"
+            setDynamicAgentNotice(norm, msg, isError: false)
+            await refreshDynamicAgentAccounts(agentId: norm)
+            return .success(msg)
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
+    }
+
+    func recoverDynamicAgentTransactions(agentId: String) async -> Result<String, Error> {
+        let norm = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let data = try await accountCommand(["account", "recover", "--product", norm, "--apply"])
+            let checked = try DesktopAccountCapture.checkedReceipt(data)
+            let raw = try JSONSerialization.jsonObject(with: checked) as? [String: Any] ?? [:]
+            let resolution = (raw["resolution"] as? String) ?? "recovered"
+            let msg = (raw["message"] as? String) ?? "已完成 \(norm) 账号事务恢复（\(resolution)）。"
+            setDynamicAgentNotice(norm, msg, isError: false)
+            await refreshDynamicAgentAccounts(agentId: norm)
+            return .success(msg)
+        } catch {
+            setDynamicAgentNotice(norm, error.localizedDescription, isError: true)
+            return .failure(error)
+        }
     }
 
     /// Launches a Seatbelt-controlled, per-slot cookie-isolated Chromium browser

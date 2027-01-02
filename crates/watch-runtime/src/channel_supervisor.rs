@@ -1502,6 +1502,11 @@ pub enum SupervisionEvent {
         receipt: ProcessDispositionReceipt,
         received_at: f64,
     },
+    ScopedFactsUpdated {
+        agent_id: String,
+        facts: Vec<agent_watch_core::scheduler::ScopedFactEnvelope>,
+        observed_at: f64,
+    },
     AsyncAuditCompleted {
         request_id: u64,
         family: String,
@@ -1622,6 +1627,13 @@ struct FamilyRuntimeTrack {
     /// drives a prompt re-probe instead of waiting for the regular renewal.
     transient_egress_failure_at: Option<f64>,
     revoked_only_by_inventory: bool,
+    latest_runtime_phase_report: Option<crate::phase_executor::PhaseExecutionReport>,
+    latest_runtime_phase_error: Option<CoreError>,
+    latest_anomaly_phase_report: Option<crate::phase_executor::PhaseExecutionReport>,
+    latest_anomaly_phase_error: Option<CoreError>,
+    latest_recovery_phase_report: Option<crate::phase_executor::PhaseExecutionReport>,
+    latest_recovery_phase_error: Option<CoreError>,
+    isolated_instance_dispositions: Vec<Value>,
 }
 const MAX_PROCESS_BATCH_RECORDS: usize = 8;
 
@@ -1658,6 +1670,13 @@ impl FamilyRuntimeTrack {
             consecutive_egress_unknown: 0,
             transient_egress_failure_at: None,
             revoked_only_by_inventory: false,
+            latest_runtime_phase_report: None,
+            latest_runtime_phase_error: None,
+            latest_anomaly_phase_report: None,
+            latest_anomaly_phase_error: None,
+            latest_recovery_phase_report: None,
+            latest_recovery_phase_error: None,
+            isolated_instance_dispositions: Vec::new(),
         }
     }
 
@@ -1690,6 +1709,13 @@ impl FamilyRuntimeTrack {
         self.consecutive_egress_unknown = 0;
         self.transient_egress_failure_at = None;
         self.revoked_only_by_inventory = false;
+        self.latest_runtime_phase_report = None;
+        self.latest_runtime_phase_error = None;
+        self.latest_anomaly_phase_report = None;
+        self.latest_anomaly_phase_error = None;
+        self.latest_recovery_phase_report = None;
+        self.latest_recovery_phase_error = None;
+        self.isolated_instance_dispositions.clear();
     }
 
     fn clear_transient_egress_failures(&mut self) {
@@ -1745,6 +1771,8 @@ pub struct ChannelSupervisor {
     unmanaged_member_pids: BTreeMap<String, Vec<u32>>,
     coverage_scopes: BTreeMap<String, BackendCoverageScope>,
     upstream_endpoint: String,
+    runtime_assembly: Arc<crate::phase_executor::VerifiedRuntimeAssembly>,
+    ingested_scoped_facts: BTreeMap<String, Vec<agent_watch_core::scheduler::ScopedFactEnvelope>>,
     tracks: BTreeMap<String, FamilyRuntimeTrack>,
     event_seq: u64,
     persisted_events: Vec<ChannelMonitorEvent>,
@@ -1804,16 +1832,12 @@ impl ChannelSupervisor {
         let store = ConfigStore {
             storage: storage.clone(),
         };
-        let (config, config_blocking_reason) = if storage.paths.config().exists() {
-            match store.load() {
-                Ok(cfg) => (cfg, None),
-                Err(err) => (
-                    Config::default_for_new_install(),
-                    Some(format!("config_invalid:{}", err.code)),
-                ),
-            }
-        } else {
-            (Config::default(), None)
+        let (config, config_blocking_reason) = match store.load() {
+            Ok(cfg) => (cfg, None),
+            Err(err) => (
+                Config::default_for_new_install(),
+                Some(format!("config_invalid:{}", err.code)),
+            ),
         };
         Self::new_with_config(storage, config, config_blocking_reason, enforcer, audit_tx)
     }
@@ -1845,9 +1869,20 @@ impl ChannelSupervisor {
             .as_ref()
             .and_then(|e| e.boot_id().ok())
             .filter(|id| !id.trim().is_empty());
+        let runtime_assembly = crate::phase_executor::VerifiedRuntimeAssembly::production_arc();
         let mut tracks = BTreeMap::new();
         for family in PolicyCatalog::families() {
             tracks.insert(family.id.to_string(), FamilyRuntimeTrack::new());
+        }
+        for agent in runtime_assembly.catalog.agents() {
+            let track_key = if agent.id == "chatgpt" {
+                "openai".to_string()
+            } else {
+                agent.id.to_string()
+            };
+            tracks
+                .entry(track_key)
+                .or_insert_with(FamilyRuntimeTrack::new);
         }
         let producer_boot_id = format!(
             "sup-boot-{}",
@@ -1886,6 +1921,8 @@ impl ChannelSupervisor {
             unmanaged_member_pids: BTreeMap::new(),
             coverage_scopes: BTreeMap::new(),
             upstream_endpoint,
+            runtime_assembly,
+            ingested_scoped_facts: BTreeMap::new(),
             tracks,
             event_seq: 0,
             persisted_events: Vec::new(),
@@ -1897,6 +1934,474 @@ impl ChannelSupervisor {
 
     pub fn set_diagnostics(&mut self, diagnostics: crate::channel_diagnostics::ChannelDiagnostics) {
         self.diagnostics = Some(diagnostics);
+    }
+
+    /// Injects a shared, non-panicking `VerifiedRuntimeAssembly` (supporting dynamic 4th+ Agents
+    /// and custom vertical features without hardcoded supervisor changes, R85).
+    pub fn set_runtime_assembly(
+        &mut self,
+        assembly: Arc<crate::phase_executor::VerifiedRuntimeAssembly>,
+    ) {
+        for agent in assembly.catalog.agents() {
+            let track_key = if agent.id == "chatgpt" {
+                "openai".to_string()
+            } else {
+                agent.id.to_string()
+            };
+            self.tracks
+                .entry(track_key)
+                .or_insert_with(FamilyRuntimeTrack::new);
+        }
+        self.runtime_assembly = assembly;
+    }
+
+    pub fn runtime_assembly(&self) -> &Arc<crate::phase_executor::VerifiedRuntimeAssembly> {
+        &self.runtime_assembly
+    }
+
+    fn canonical_agent_id_for_track<'a>(family: &'a str) -> &'a str {
+        if family == "openai" {
+            "chatgpt"
+        } else {
+            family
+        }
+    }
+
+    fn collect_supervision_scoped_facts(
+        &self,
+        family: &str,
+        canonical_agent_id: &str,
+        session: Option<&session::Session>,
+        purpose: agent_watch_core::scheduler::PhasePurpose,
+        generation: u64,
+        now: f64,
+    ) -> (Option<String>, Option<String>, Vec<agent_watch_core::scheduler::ScopedFactEnvelope>) {
+        use agent_watch_core::scheduler::{FactKind, ScopedFactEnvelope, ScopedFactResult};
+
+        let archive_id = session.and_then(|s| {
+            s.extra
+                .get(crate::session_store::SESSION_BOUND_ARCHIVE_KEY)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        });
+        let client_instance_id = session
+            .map(|s| s.session_id.clone())
+            .or_else(|| {
+                self.tracks
+                    .get(family)
+                    .and_then(|t| t.processes.first())
+                    .map(|p| format!("pid:{}:{}", p.pid, p.start_seconds))
+            });
+        let purpose_str = purpose.as_str().to_owned();
+        let mut facts = Vec::new();
+        let now_ms = (now * 1000.0) as i64;
+
+        if let Some(track) = self.tracks.get(family) {
+            if !track.inventory_failed && !track.processes.is_empty() {
+                facts.push(ScopedFactEnvelope {
+                    fact_kind: FactKind::ProcessInventory,
+                    agent_id: canonical_agent_id.to_owned(),
+                    archive_id: None,
+                    client_instance_id: client_instance_id.clone(),
+                    resource_scope: "process_table".into(),
+                    purpose: purpose_str.clone(),
+                    observed_at_ms: Some(now_ms),
+                    valid_until_ms: Some(now_ms + 5_000),
+                    generation,
+                    source: "channel_supervisor_inventory".into(),
+                    grants_authority: true,
+                    result: ScopedFactResult::Observed {
+                        payload: json!({
+                            "process_count": track.processes.len(),
+                            "desktop_count": track.desktops.len(),
+                        }),
+                    },
+                });
+            }
+        }
+
+        if let Some(raw_egress) = self.latest_egress.get(family) {
+            if let Some(exit) = Egress::fresh(raw_egress, now, session::GUARD_EGRESS_TTL) {
+                let obs_ms = (exit.observed_at * 1000.0) as i64;
+                let valid_ms = ((exit.observed_at + session::GUARD_EGRESS_TTL) * 1000.0) as i64;
+                let hosting = raw_egress.get("is_hosting") == Some(&Value::Bool(true))
+                    || raw_egress.get("hosting") == Some(&Value::Bool(true))
+                    || raw_egress.get("is_datacenter") == Some(&Value::Bool(true));
+                let require_res_asn = self.config.effective_bool_policy_in(
+                    self.runtime_assembly.catalog(),
+                    canonical_agent_id,
+                    "require_residential_asn",
+                );
+                let asn_state = if hosting && require_res_asn { "fail" } else { "ok" };
+                let egress_state = if exit.country.eq_ignore_ascii_case("CN") {
+                    "fail"
+                } else {
+                    "ok"
+                };
+                facts.push(ScopedFactEnvelope {
+                    fact_kind: FactKind::ControlledEgress,
+                    agent_id: canonical_agent_id.to_owned(),
+                    archive_id: None,
+                    client_instance_id: None,
+                    resource_scope: "network_egress".into(),
+                    purpose: purpose_str.clone(),
+                    observed_at_ms: Some(obs_ms),
+                    valid_until_ms: Some(valid_ms),
+                    generation,
+                    source: "controlled_path_evidence".into(),
+                    grants_authority: true,
+                    result: ScopedFactResult::Observed {
+                        payload: json!({
+                            "ip": exit.ip,
+                            "country": exit.country,
+                            "rows": [
+                                {"id": "egress", "state": egress_state, "required": true, "detail": exit.ip},
+                                {"id": "ip_history", "state": "ok", "required": false, "detail": ""},
+                                {"id": "asn", "state": asn_state, "required": require_res_asn, "detail": ""},
+                            ]
+                        }),
+                    },
+                });
+            }
+        }
+
+        if let Some(guard_at) = self.latest_local_guard_at {
+            let obs_ms = (guard_at * 1000.0) as i64;
+            let valid_ms = ((guard_at + 30.0) * 1000.0) as i64;
+            let proxy_state = self.latest_local_guard["proxy"]
+                .as_str()
+                .unwrap_or("unknown");
+            let tun_state = self.latest_local_guard["tun"]
+                .as_str()
+                .unwrap_or("ok");
+            let routing_state = if proxy_state == "ok" && tun_state != "fail" {
+                "ok"
+            } else if proxy_state == "fail" || tun_state == "fail" {
+                "fail"
+            } else {
+                "unknown"
+            };
+            facts.push(ScopedFactEnvelope {
+                fact_kind: FactKind::ProxyRoutingTable,
+                agent_id: canonical_agent_id.to_owned(),
+                archive_id: None,
+                client_instance_id: None,
+                resource_scope: "network_egress".into(),
+                purpose: purpose_str.clone(),
+                observed_at_ms: Some(obs_ms),
+                valid_until_ms: Some(valid_ms),
+                generation,
+                source: "local_guard_routing".into(),
+                grants_authority: true,
+                result: ScopedFactResult::Observed {
+                    payload: json!({
+                        "rows": [
+                            {"id": "proxy", "state": proxy_state, "required": true, "detail": ""},
+                            {"id": "tun", "state": tun_state, "required": false, "detail": ""},
+                            {"id": "routing", "state": routing_state, "required": true, "detail": ""},
+                        ]
+                    }),
+                },
+            });
+        }
+
+        if let Some(ingested) = self.ingested_scoped_facts.get(canonical_agent_id) {
+            for env in ingested {
+                if env.purpose == purpose_str {
+                    facts.retain(|f| f.key() != env.key());
+                    facts.push(env.clone());
+                }
+            }
+        }
+
+        (archive_id, client_instance_id, facts)
+    }
+
+    fn enforce_isolated_instance_environment_drift(
+        &mut self,
+        family: &str,
+        sessions: &SessionStore,
+        provider: agent_watch_core::processes::Provider,
+        report: &crate::slot_passport_store::SessionEnvironmentDriftReport,
+        now: f64,
+    ) {
+        if report.shared_family_session_impacted || report.impacted_instance_ids.is_empty() {
+            return;
+        }
+        let Ok(Some(cur_sess)) = sessions.load(now) else {
+            return;
+        };
+        let explicit_instances: Vec<agent_watch_core::scheduler::ConcurrentClientSession> = cur_sess
+            .extra
+            .get(crate::session_store::SESSION_CLIENT_INSTANCES_KEY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let tracked_processes = self
+            .tracks
+            .get(family)
+            .map(|t| t.processes.clone())
+            .unwrap_or_default();
+        let expected_uid = agent_watch_system::effective_uid();
+
+        for inst_id in &report.impacted_instance_ids {
+            let reason_code = report
+                .instance_reasons
+                .get(inst_id)
+                .or(report.primary_risk_code.as_ref())
+                .map(String::as_str)
+                .unwrap_or("slot_environment_mismatch");
+            let action = self.config.close_action(reason_code, provider);
+            let Some(inst) = explicit_instances
+                .iter()
+                .find(|i| &i.session_id == inst_id)
+                .cloned()
+            else {
+                continue;
+            };
+
+            let mut target_results = Vec::new();
+            for &pid in &inst.pids {
+                let bound_token = tracked_processes.iter().find(|t| t.pid == pid);
+                let live_ident = agent_watch_system::inspect_process_identity(pid);
+                let verified_target = match (bound_token, live_ident) {
+                    (_, None) => {
+                        target_results.push(json!({
+                            "pid": pid,
+                            "process_state": "already_exited",
+                            "terminated": false,
+                        }));
+                        continue;
+                    }
+                    (Some(token), Some(actual)) => {
+                        if actual.uid == expected_uid
+                            && token.has_verified_audit_token()
+                            && token.matches_process(
+                                actual.pid,
+                                actual.uid,
+                                actual.start_seconds,
+                                actual.start_microseconds,
+                                Some(&actual.audit_token),
+                            )
+                        {
+                            Some(actual)
+                        } else {
+                            None
+                        }
+                    }
+                    (None, Some(actual)) if actual.uid == expected_uid && pid > 1 => Some(actual),
+                    _ => None,
+                };
+
+                let Some(actual) = verified_target else {
+                    target_results.push(json!({
+                        "pid": pid,
+                        "process_state": "identity_mismatch",
+                        "terminated": false,
+                    }));
+                    continue;
+                };
+
+                match action.as_str() {
+                    "warn" => {
+                        target_results.push(json!({
+                            "pid": pid,
+                            "process_state": "warn_only_preserved",
+                            "terminated": false,
+                        }));
+                    }
+                    "force" => {
+                        let sig = agent_watch_system::signal_bound_process(&actual);
+                        let exited = matches!(
+                            sig,
+                            agent_watch_system::BoundSignalResult::AlreadyExited
+                        ) || {
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_millis(800);
+                            crate::process_exit::wait_for_exits(vec![pid], deadline, || {
+                                agent_watch_system::bound_lifetime_exited(&actual)
+                            });
+                            agent_watch_system::bound_lifetime_exited(&actual)
+                        };
+                        target_results.push(json!({
+                            "pid": pid,
+                            "requested_action": "force_quit",
+                            "process_state": if exited { "confirmed_exit_after_request" } else { "timeout" },
+                            "terminated": exited,
+                        }));
+                    }
+                    _ => {
+                        let sig = agent_watch_system::terminate_bound_process(&actual);
+                        let exited = matches!(
+                            sig,
+                            agent_watch_system::BoundSignalResult::AlreadyExited
+                        ) || {
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_millis(800);
+                            crate::process_exit::wait_for_exits(vec![pid], deadline, || {
+                                agent_watch_system::bound_lifetime_exited(&actual)
+                            });
+                            agent_watch_system::bound_lifetime_exited(&actual)
+                        };
+                        target_results.push(json!({
+                            "pid": pid,
+                            "requested_action": "quit",
+                            "process_state": if exited { "confirmed_exit_after_request" } else { "timeout" },
+                            "terminated": exited,
+                        }));
+                    }
+                }
+            }
+
+            let quarantined = if action != "warn" {
+                sessions
+                    .quarantine_concurrent_client_instance(inst_id, reason_code, now)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            } else {
+                false
+            };
+
+            if quarantined && !inst.pids.is_empty() {
+                if let Some(track) = self.tracks.get_mut(family) {
+                    track.processes.retain(|p| !inst.pids.contains(&p.pid));
+                }
+            }
+
+            let record = json!({
+                "instance_id": inst.session_id,
+                "agent_id": inst.agent_id,
+                "client_id": inst.client_id,
+                "slot_id": inst.slot_id,
+                "archive_id": inst.archive_id,
+                "reason_code": reason_code,
+                "action": action,
+                "quarantined": quarantined,
+                "unaffected_instance_ids": report.unaffected_instance_ids,
+                "target_results": target_results,
+                "observed_at": now,
+            });
+            if let Some(track) = self.tracks.get_mut(family) {
+                track
+                    .isolated_instance_dispositions
+                    .retain(|r| r.get("instance_id").and_then(Value::as_str) != Some(inst_id.as_str()));
+                track.isolated_instance_dispositions.push(record);
+                if track.isolated_instance_dispositions.len() > 16 {
+                    let overflow = track.isolated_instance_dispositions.len() - 16;
+                    track.isolated_instance_dispositions.drain(0..overflow);
+                }
+            }
+            let _ = crate::events::EventStore::new(self.storage.clone()).append(
+                "isolated-instance-protection",
+                crate::events::EventFields {
+                    operation: Some("channel_supervisor".into()),
+                    family: Some(family.to_owned()),
+                    action: Some(format!("isolated_instance_{action}")),
+                    status: Some(if quarantined { "quarantined".into() } else { "warned".into() }),
+                    code: Some(reason_code.to_owned()),
+                    session_id: Some(inst_id.clone()),
+                    ..Default::default()
+                },
+                now,
+            );
+        }
+    }
+
+    fn execute_supervision_phase(
+        &self,
+        family: &str,
+        session: Option<&session::Session>,
+        phase: agent_watch_core::microkernel_catalog::LifecyclePhase,
+        purpose: agent_watch_core::scheduler::PhasePurpose,
+        audit_evidence: Option<&Value>,
+        egress_evidence: Option<&Value>,
+        now: f64,
+    ) -> std::result::Result<
+        (
+            agent_watch_core::scheduler::PhaseExecutionPlan,
+            crate::phase_executor::PhaseExecutionReport,
+        ),
+        CoreError,
+    > {
+        let canonical_agent_id = Self::canonical_agent_id_for_track(family);
+        if self
+            .runtime_assembly
+            .catalog()
+            .agent(canonical_agent_id)
+            .is_none()
+        {
+            return Err(CoreError::new(
+                "unknown_agent",
+                &format!("未在当前产品目录中注册的产品: {canonical_agent_id}"),
+            ));
+        }
+        let generation = self
+            .tracks
+            .get(family)
+            .map(|t| t.permit_generation)
+            .unwrap_or(1);
+        let command_seq = self
+            .tracks
+            .get(family)
+            .map(|t| t.command_seq)
+            .unwrap_or(0);
+        let slot_id = session.and_then(|s| {
+            s.extra
+                .get(crate::session_store::SESSION_BOUND_SLOT_KEY)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        });
+        let (archive_id, client_instance_id, sampled_facts) = self.collect_supervision_scoped_facts(
+            family,
+            canonical_agent_id,
+            session,
+            purpose,
+            generation,
+            now,
+        );
+        let op_id = format!(
+            "sup-{}-{}-{}:{}",
+            phase.as_str(),
+            canonical_agent_id,
+            generation,
+            command_seq
+        );
+        let plan = agent_watch_core::scheduler::build_phase_execution_plan(
+            self.runtime_assembly.catalog(),
+            &self.config,
+            canonical_agent_id,
+            None,
+            phase,
+            &op_id,
+            purpose.as_str(),
+        )?;
+        let ctx = crate::phase_executor::PhaseExecutionContext {
+            store: &self.storage,
+            catalog: self.runtime_assembly.catalog(),
+            account_adapters: &self.runtime_assembly.account_adapters,
+            config: &self.config,
+            launch_target: None,
+            target_slot: slot_id.as_deref(),
+            target_archive_id: archive_id.as_deref(),
+            client_instance_id: client_instance_id.as_deref(),
+            expected_fact_generation: Some(generation),
+            sampled_facts: &sampled_facts,
+            switching_in_place: false,
+            check_active_slot_consistency: false,
+            audit_evidence,
+            egress_evidence,
+            now_secs: now,
+        };
+        let report = crate::phase_executor::execute_scheduled_phase_plan(
+            &ctx,
+            &self.runtime_assembly.phase_handlers,
+            &plan,
+        )?;
+        Ok((plan, report))
     }
 
     /// Returns whether any supervised family currently has managed (sandboxed)
@@ -2474,10 +2979,18 @@ impl ChannelSupervisor {
                 ), ChannelSupervisionVerdict::ForwardingVerified) {
                     receipts.push("pf_enforcement_receipt".into());
                 }
-                let assembly = crate::phase_executor::VerifiedRuntimeAssembly::production();
+                if let Some(report) = track.latest_runtime_phase_report.as_ref() {
+                    for task_receipt in &report.task_receipts {
+                        for sr in &task_receipt.service_receipts {
+                            if !receipts.contains(sr) {
+                                receipts.push(sr.clone());
+                            }
+                        }
+                    }
+                }
                 let canonical_agent_id = if family == "openai" { "chatgpt" } else { family.as_str() };
                 let plan = agent_watch_core::scheduler::build_phase_execution_plan(
-                    assembly.catalog, &self.config, canonical_agent_id,
+                    self.runtime_assembly.catalog(), &self.config, canonical_agent_id,
                     None, agent_watch_core::microkernel_catalog::LifecyclePhase::Runtime,
                     &format!("{}:{}", track.permit_generation, track.command_seq),
                     agent_watch_core::scheduler::PhasePurpose::RuntimeSupervision.as_str(),
@@ -2485,6 +2998,7 @@ impl ChannelSupervisor {
                 if let (Ok(plan), Some(state)) = (plan, value["families"].get_mut(family)) {
                     let has_required = plan.tasks.iter().any(|task| !task.required_receipts.is_empty());
                     let all_receipts_ok = has_required
+                        && track.latest_runtime_phase_error.is_none()
                         && agent_watch_core::scheduler::verify_all_plan_service_receipts(&plan, &receipts).is_ok();
                     let missing: Vec<String> = plan
                         .tasks
@@ -2497,20 +3011,53 @@ impl ChannelSupervisor {
                         "receipts": receipts,
                         "missing_receipts": missing,
                         "scheduled_features": plan.tasks.iter().map(|t| &t.feature_id).collect::<Vec<_>>(),
+                        "executed_task_count": track.latest_runtime_phase_report.as_ref().map(|r| r.executed_task_count()).unwrap_or(0),
+                        "phase_error": track.latest_runtime_phase_error.as_ref().map(|e| &e.code),
                         "status": if all_receipts_ok { "verified" } else { "pending_verification" },
                     });
                 }
             }
+            if let Some(state) = value["families"].get_mut(family) {
+                if let Some(rec_report) = track.latest_recovery_phase_report.as_ref() {
+                    let mut rec_receipts: Vec<String> = Vec::new();
+                    for tr in &rec_report.task_receipts {
+                        for sr in &tr.service_receipts {
+                            if !rec_receipts.contains(sr) {
+                                rec_receipts.push(sr.clone());
+                            }
+                        }
+                    }
+                    state["recovery_execution"] = json!({
+                        "receipts": rec_receipts,
+                        "scheduled_features": rec_report.task_receipts.iter().map(|t| &t.feature_id).collect::<Vec<_>>(),
+                        "executed_task_count": rec_report.executed_task_count(),
+                        "phase_error": track.latest_recovery_phase_error.as_ref().map(|e| &e.code),
+                        "status": if track.latest_recovery_phase_error.is_none() { "verified" } else { "failed" },
+                    });
+                } else if let Some(rec_err) = track.latest_recovery_phase_error.as_ref() {
+                    state["recovery_execution"] = json!({
+                        "receipts": Vec::<String>::new(),
+                        "phase_error": &rec_err.code,
+                        "status": "failed",
+                    });
+                }
+                if !track.isolated_instance_dispositions.is_empty() {
+                    state["isolated_instance_dispositions"] =
+                        json!(track.isolated_instance_dispositions);
+                }
+            }
             let Some(permit) = track.current_permit.as_ref().filter(|permit| permit.state == ChannelPermitState::Revoked) else { continue; };
-            let assembly = crate::phase_executor::VerifiedRuntimeAssembly::production();
             let canonical_agent_id = if family == "openai" { "chatgpt" } else { family.as_str() };
             let plan = agent_watch_core::scheduler::build_phase_execution_plan(
-                assembly.catalog, &self.config, canonical_agent_id, None, agent_watch_core::microkernel_catalog::LifecyclePhase::Anomaly,
+                self.runtime_assembly.catalog(), &self.config, canonical_agent_id, None, agent_watch_core::microkernel_catalog::LifecyclePhase::Anomaly,
                 &format!("{}:{}", track.permit_generation, track.command_seq),
                 agent_watch_core::scheduler::PhasePurpose::AnomalyResponse.as_str(),
             );
             let Ok(plan) = plan else { continue; };
-            if !plan.tasks.iter().any(|task| !task.required_receipts.is_empty()) {
+            if !plan.tasks.iter().any(|task| !task.required_receipts.is_empty())
+                && track.latest_anomaly_phase_report.is_none()
+                && track.latest_anomaly_phase_error.is_none()
+            {
                 continue;
             }
             let mut receipts = Vec::new();
@@ -2532,6 +3079,15 @@ impl ChannelSupervisor {
             }) {
                 receipts.push("process_disposition_receipt".into());
             }
+            if let Some(report) = track.latest_anomaly_phase_report.as_ref() {
+                for task_receipt in &report.task_receipts {
+                    for sr in &task_receipt.service_receipts {
+                        if !receipts.contains(sr) {
+                            receipts.push(sr.clone());
+                        }
+                    }
+                }
+            }
             let verified = agent_watch_core::scheduler::verify_all_plan_service_receipts(&plan, &receipts);
             let missing: Vec<String> = plan
                 .tasks
@@ -2545,7 +3101,9 @@ impl ChannelSupervisor {
                     "receipts": receipts,
                     "missing_receipts": missing,
                     "scheduled_features": plan.tasks.iter().map(|t| &t.feature_id).collect::<Vec<_>>(),
-                    "status": if verified.is_ok() { "verified" } else { "pending_verification" },
+                    "executed_task_count": track.latest_anomaly_phase_report.as_ref().map(|r| r.executed_task_count()).unwrap_or(0),
+                    "phase_error": track.latest_anomaly_phase_error.as_ref().map(|e| &e.code),
+                    "status": if verified.is_ok() && track.latest_anomaly_phase_error.is_none() { "verified" } else { "pending_verification" },
                 });
             }
         }
@@ -3043,7 +3601,8 @@ impl ChannelSupervisor {
             | SupervisionEvent::PolicyUpdated { observed_at, .. }
             | SupervisionEvent::NetworkContextChanged { observed_at, .. }
             | SupervisionEvent::ExecutorRestarted { observed_at, .. }
-            | SupervisionEvent::LeaseExpired { observed_at, .. } => *observed_at,
+            | SupervisionEvent::LeaseExpired { observed_at, .. }
+            | SupervisionEvent::ScopedFactsUpdated { observed_at, .. } => *observed_at,
             SupervisionEvent::EnforcementReceiptArrived { received_at, .. }
             | SupervisionEvent::ProcessReceiptArrived { received_at, .. } => *received_at,
             SupervisionEvent::AsyncAuditCompleted { completed_at, .. } => *completed_at,
@@ -3558,6 +4117,33 @@ impl ChannelSupervisor {
             }
             SupervisionEvent::ProcessReceiptArrived { receipt, .. } => {
                 self.ingest_process_receipt(receipt, now)?;
+            }
+            SupervisionEvent::ScopedFactsUpdated {
+                agent_id,
+                facts,
+                ..
+            } => {
+                let canonical_agent_id = if agent_id == "openai" {
+                    "chatgpt".to_string()
+                } else {
+                    agent_id.trim().to_ascii_lowercase()
+                };
+                let track_family = if canonical_agent_id == "chatgpt" {
+                    "openai".to_string()
+                } else {
+                    canonical_agent_id.clone()
+                };
+                let entry = self
+                    .ingested_scoped_facts
+                    .entry(canonical_agent_id)
+                    .or_default();
+                for fact in facts {
+                    entry.retain(|existing| existing.key() != fact.key());
+                    entry.push(fact);
+                }
+                if self.tracks.contains_key(&track_family) {
+                    self.evaluate_family(&track_family, now)?;
+                }
             }
             SupervisionEvent::AsyncAuditCompleted {
                 request_id,
@@ -4175,10 +4761,13 @@ impl ChannelSupervisor {
                 .or_else(|| slot_passport.as_ref().and_then(|p| p.bound_asn.clone()));
             (expected_city, expected_asn)
         };
-        let evaluate_exit_drift = |exit_ip: &str,
-                                   exit_country: &str,
-                                   exit_at: f64,
-                                   s_opt: Option<&session::Session>|
+        let mut pending_isolated_drift: Option<
+            crate::slot_passport_store::SessionEnvironmentDriftReport,
+        > = None;
+        let mut evaluate_exit_drift = |exit_ip: &str,
+                                       exit_country: &str,
+                                       exit_at: f64,
+                                       s_opt: Option<&session::Session>|
          -> Vec<(String, f64)> {
             let mut risks = Vec::new();
             let exp_deadline = exit_at + session::GUARD_EGRESS_TTL;
@@ -4205,9 +4794,10 @@ impl ChannelSupervisor {
                 {
                     risks.push((code.to_owned(), exp_deadline));
                 }
-                if let Some(env_code) =
-                    crate::slot_passport_store::verify_supervised_session_environment_drift(
+                let drift_report =
+                    crate::slot_passport_store::evaluate_supervised_session_instance_environment_drift_in(
                         &self.storage,
+                        self.runtime_assembly.catalog(),
                         family,
                         s,
                         exit_ip,
@@ -4216,9 +4806,13 @@ impl ChannelSupervisor {
                         latest_egress.get("region").and_then(Value::as_str),
                         obs_asn.as_deref(),
                         obs_hosting,
-                    )
-                {
-                    risks.push((env_code, exp_deadline));
+                    );
+                if drift_report.shared_family_session_impacted {
+                    if let Some(env_code) = drift_report.primary_risk_code {
+                        risks.push((env_code, exp_deadline));
+                    }
+                } else if !drift_report.impacted_instance_ids.is_empty() {
+                    pending_isolated_drift = Some(drift_report);
                 }
                 let extra = serde_json::to_value(&s.extra).unwrap_or(Value::Null);
                 let drift = receipts_store.probe_drift_risk_for_network(
@@ -4467,8 +5061,22 @@ impl ChannelSupervisor {
             .min(observed_risk_deadline);
         if process_risk.is_none() { self.cancel_process_intent(family, now); }
 
+        // Execute targeted isolated-instance disposition (`CLI B`) BEFORE issuing the family
+        // permit command so `CLI B`'s bound PIDs are terminated & quarantined while `Desktop A`,
+        // `CLI C`, `Web D` preserve their `ChannelPermitState::Permitted` lease (R86).
+        if let Some(isolated_report) = pending_isolated_drift.take() {
+            self.enforce_isolated_instance_environment_drift(
+                family,
+                &sessions,
+                provider,
+                &isolated_report,
+                now,
+            );
+            session = self.load_channel_session(family_spec.id, now)?;
+        }
+
         // Determine desired permit state without blocking on slow audits
-        let (desired_state, reason_code) = if let Some(code) = risk_code {
+        let (mut desired_state, mut reason_code) = if let Some(code) = risk_code {
             let action = if evidence_expired_or_missing || code.starts_with("vpn_") {
                 "close".to_string()
             } else {
@@ -4627,6 +5235,81 @@ impl ChannelSupervisor {
                 )
             }
         };
+
+        if desired_state == ChannelPermitState::Permitted {
+            match self.execute_supervision_phase(
+                family,
+                session.as_ref(),
+                agent_watch_core::microkernel_catalog::LifecyclePhase::Runtime,
+                agent_watch_core::scheduler::PhasePurpose::RuntimeSupervision,
+                None,
+                Some(&latest_egress),
+                now,
+            ) {
+                Ok((plan, report)) => {
+                    // Check any custom vertical feature's required runtime receipts (excluding
+                    // `process_discovery`'s post-enforcement receipts which are verified against
+                    // `ChannelEnforcer` receipts after `issue_family_command`).
+                    let mut emitted: Vec<String> = Vec::new();
+                    for tr in &report.task_receipts {
+                        for sr in &tr.service_receipts {
+                            if !emitted.contains(sr) {
+                                emitted.push(sr.clone());
+                            }
+                        }
+                    }
+                    let custom_missing = plan
+                        .tasks
+                        .iter()
+                        .filter(|t| t.feature_id != "process_discovery")
+                        .find_map(|t| t.verify_service_receipts(&emitted).err());
+                    if let Some(err) = custom_missing {
+                        if let Some(track) = self.tracks.get_mut(family) {
+                            track.latest_runtime_phase_report = Some(report);
+                            track.latest_runtime_phase_error = Some(err.clone());
+                        }
+                        desired_state = ChannelPermitState::Revoked;
+                        reason_code = err.code;
+                    } else if let Some(track) = self.tracks.get_mut(family) {
+                        track.latest_runtime_phase_report = Some(report);
+                        track.latest_runtime_phase_error = None;
+                    }
+                }
+                Err(err) => {
+                    if let Some(track) = self.tracks.get_mut(family) {
+                        track.latest_runtime_phase_report = None;
+                        track.latest_runtime_phase_error = Some(err.clone());
+                    }
+                    desired_state = ChannelPermitState::Revoked;
+                    reason_code = err.code;
+                }
+            }
+        }
+
+        if desired_state == ChannelPermitState::Revoked {
+            match self.execute_supervision_phase(
+                family,
+                session.as_ref(),
+                agent_watch_core::microkernel_catalog::LifecyclePhase::Anomaly,
+                agent_watch_core::scheduler::PhasePurpose::AnomalyResponse,
+                None,
+                Some(&latest_egress),
+                now,
+            ) {
+                Ok((_, report)) => {
+                    if let Some(track) = self.tracks.get_mut(family) {
+                        track.latest_anomaly_phase_report = Some(report);
+                        track.latest_anomaly_phase_error = None;
+                    }
+                }
+                Err(err) => {
+                    if let Some(track) = self.tracks.get_mut(family) {
+                        track.latest_anomaly_phase_report = None;
+                        track.latest_anomaly_phase_error = Some(err);
+                    }
+                }
+            }
+        }
 
         self.issue_family_command(family, session.as_ref(), desired_state, &reason_code, now)?;
         self.update_process_intent(family, session.as_ref(), process_risk.as_deref(), process_deadline, process_evidence_current, now);
@@ -5014,6 +5697,61 @@ impl ChannelSupervisor {
                                     Some(&audit),
                                     Some(&egress),
                                 );
+                            }
+                            match self.execute_supervision_phase(
+                                family,
+                                Some(&restored),
+                                agent_watch_core::microkernel_catalog::LifecyclePhase::Recover,
+                                agent_watch_core::scheduler::PhasePurpose::Recovery,
+                                Some(&audit),
+                                Some(&egress),
+                                now,
+                            ) {
+                                Ok((rec_plan, rec_report)) => {
+                                    let mut rec_receipts: Vec<String> = Vec::new();
+                                    for tr in &rec_report.task_receipts {
+                                        for sr in &tr.service_receipts {
+                                            if !rec_receipts.contains(sr) {
+                                                rec_receipts.push(sr.clone());
+                                            }
+                                        }
+                                    }
+                                    if let Err(rec_err) =
+                                        agent_watch_core::scheduler::verify_all_plan_service_receipts(
+                                            &rec_plan,
+                                            &rec_receipts,
+                                        )
+                                    {
+                                        if let Some(track) = self.tracks.get_mut(family) {
+                                            track.latest_recovery_phase_report = Some(rec_report);
+                                            track.latest_recovery_phase_error = Some(rec_err.clone());
+                                        }
+                                        return self.record_async_audit_failure_with_error(
+                                            family,
+                                            current_session.as_ref(),
+                                            &rec_err.code,
+                                            Some(&rec_err),
+                                            now,
+                                        );
+                                    }
+                                    if let Some(track) = self.tracks.get_mut(family) {
+                                        track.latest_recovery_phase_report = Some(rec_report);
+                                        track.latest_recovery_phase_error = None;
+                                    }
+                                }
+                                Err(rec_err) => {
+                                    if let Some(track) = self.tracks.get_mut(family) {
+                                        track.latest_recovery_phase_report = None;
+                                        track.latest_recovery_phase_error = Some(rec_err.clone());
+                                    }
+                                    return self.record_async_audit_failure_with_error(
+                                        family,
+                                        current_session.as_ref(),
+                                        &rec_err.code,
+                                        Some(&rec_err),
+                                        now,
+                                    );
+                                }
                             }
                             return self.commit_channel_recovery(
                                 family, &sessions, s, &restored, recovered_permit, requested_at, now,

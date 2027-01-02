@@ -14,6 +14,7 @@ use crate::{
 };
 use agent_watch_core::{
     error::{CoreError, Result},
+    microkernel_catalog::CatalogRegistry,
     network::public_unicast,
     processes::LaunchTarget,
     region::locale_for,
@@ -1873,7 +1874,7 @@ pub struct SessionEnvironmentDriftReport {
 }
 
 /// Evaluates every active client instance in `session` independently against its own bound
-/// `ArchiveId` and `environment_revision` (R72).
+/// `ArchiveId` and `environment_revision` (R72, R86).
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_supervised_session_instance_environment_drift(
     store: &StateStore,
@@ -1886,7 +1887,44 @@ pub fn evaluate_supervised_session_instance_environment_drift(
     obs_asn: Option<&str>,
     obs_hosting: bool,
 ) -> SessionEnvironmentDriftReport {
-    let Some(manifest) = agent_watch_core::agent_registry::lookup_agent_manifest(family) else {
+    evaluate_supervised_session_instance_environment_drift_in(
+        store,
+        CatalogRegistry::production(),
+        family,
+        session,
+        exit_ip,
+        exit_country,
+        obs_city,
+        obs_region,
+        obs_asn,
+        obs_hosting,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_supervised_session_instance_environment_drift_in(
+    store: &StateStore,
+    catalog: &CatalogRegistry,
+    family: &str,
+    session: &agent_watch_core::session::Session,
+    exit_ip: &str,
+    exit_country: &str,
+    obs_city: Option<&str>,
+    obs_region: Option<&str>,
+    obs_asn: Option<&str>,
+    obs_hosting: bool,
+) -> SessionEnvironmentDriftReport {
+    let manifest = catalog
+        .agent(family)
+        .or_else(|| {
+            if family == "openai" {
+                catalog.agent("chatgpt")
+            } else {
+                None
+            }
+        })
+        .or_else(|| agent_watch_core::agent_registry::lookup_agent_manifest(family));
+    let Some(manifest) = manifest else {
         return SessionEnvironmentDriftReport {
             primary_risk_code: None,
             impacted_instance_ids: Vec::new(),
@@ -2061,38 +2099,6 @@ pub fn evaluate_supervised_session_instance_environment_drift(
         unaffected_instance_ids: vec![session.session_id.clone()],
         shared_family_session_impacted: false,
         instance_reasons: BTreeMap::new(),
-    }
-}
-
-/// Verifies active supervised sessions (including concurrent CLI & Desktop instances bound to distinct
-/// `ArchiveId`s) against their respective dedicated environment passports and `environment_revision`s (R40, R72).
-#[allow(clippy::too_many_arguments)]
-pub fn verify_supervised_session_environment_drift(
-    store: &StateStore,
-    family: &str,
-    session: &agent_watch_core::session::Session,
-    exit_ip: &str,
-    exit_country: &str,
-    obs_city: Option<&str>,
-    obs_region: Option<&str>,
-    obs_asn: Option<&str>,
-    obs_hosting: bool,
-) -> Option<String> {
-    let report = evaluate_supervised_session_instance_environment_drift(
-        store,
-        family,
-        session,
-        exit_ip,
-        exit_country,
-        obs_city,
-        obs_region,
-        obs_asn,
-        obs_hosting,
-    );
-    if report.shared_family_session_impacted {
-        report.primary_risk_code
-    } else {
-        None
     }
 }
 

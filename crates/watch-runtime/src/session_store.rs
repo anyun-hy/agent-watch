@@ -61,9 +61,14 @@ impl SessionStore {
         Ok(LockedSession { store: self, _lock: self.storage.lock(&self.lock_name(), None)? })
     }
     pub fn load(&self, now: f64) -> Result<Option<Session>> {
-        let value = self
-            .storage
-            .read_json(&self.session_path(), Value::Null)?;
+        Self::load_for_family_key(&self.storage, self.family, now)
+    }
+    pub fn load_for_family_key(
+        storage: &StateStore,
+        family: &str,
+        now: f64,
+    ) -> Result<Option<Session>> {
+        let value = storage.read_json(&storage.paths.session_for(family), Value::Null)?;
         if value.is_null() {
             return Ok(None);
         }
@@ -72,7 +77,7 @@ impl SessionStore {
         session.validate(now)?;
         desktop_groups::desktop_members(&session)?;
         Self::channel_processes(&session)?;
-        if desktop_groups::has_desktop_group(&session) && self.family != "openai" {
+        if desktop_groups::has_desktop_group(&session) && family != "openai" {
             return Err(CoreError::new("invalid_session", "多桌面集合不属于此策略服务"));
         }
         Ok(Some(session))
@@ -349,6 +354,67 @@ impl SessionStore {
             self.save(&cur)?;
         }
         Ok(removed)
+    }
+
+    /// Quarantines and detaches a drifted isolated concurrent client instance (`instance_id`)
+    /// from both `client_instances_v1` and `channel_processes_v1` while preserving unaffected
+    /// sibling instances (`Desktop A`, `CLI C`, `Web D`) and their shared `Session` (R86).
+    pub fn quarantine_concurrent_client_instance(
+        &self,
+        instance_id: &str,
+        reason_code: &str,
+        now: f64,
+    ) -> Result<Option<agent_watch_core::scheduler::ConcurrentClientSession>> {
+        let _lock = self.storage.lock(&self.lock_name(), None)?;
+        let Some(mut cur) = self.load(now)? else {
+            return Ok(None);
+        };
+        let mut instances: Vec<agent_watch_core::scheduler::ConcurrentClientSession> = cur
+            .extra
+            .get(SESSION_CLIENT_INSTANCES_KEY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let Some(pos) = instances.iter().position(|i| i.session_id == instance_id) else {
+            return Ok(None);
+        };
+        let removed_inst = instances.remove(pos);
+        cur.extra.insert(
+            SESSION_CLIENT_INSTANCES_KEY.into(),
+            serde_json::to_value(&instances)
+                .map_err(|_| CoreError::new("invalid_session", "客户端实例列表序列化失败"))?,
+        );
+        if !removed_inst.pids.is_empty() {
+            if let Ok(Some(mut bound_procs)) = Self::channel_processes(&cur) {
+                bound_procs.retain(|p| !removed_inst.pids.contains(&p.pid));
+                if !bound_procs.is_empty() {
+                    cur.extra
+                        .insert(CHANNEL_PROCESSES_KEY.into(), json!(bound_procs));
+                }
+            }
+        }
+        let mut quarantined = cur
+            .extra
+            .get("quarantined_client_instances_v1")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        quarantined.push(json!({
+            "instance_id": removed_inst.session_id,
+            "client_id": removed_inst.client_id,
+            "slot_id": removed_inst.slot_id,
+            "archive_id": removed_inst.archive_id,
+            "pids": removed_inst.pids,
+            "reason_code": reason_code,
+            "quarantined_at": now,
+        }));
+        if quarantined.len() > 32 {
+            let overflow = quarantined.len() - 32;
+            quarantined.drain(0..overflow);
+        }
+        cur.extra
+            .insert("quarantined_client_instances_v1".into(), Value::Array(quarantined));
+        self.save(&cur)?;
+        Ok(Some(removed_inst))
     }
 
     fn stamp_bound_identity_and_warm_egress(

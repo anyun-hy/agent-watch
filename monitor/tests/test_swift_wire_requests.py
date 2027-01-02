@@ -75,6 +75,9 @@ class SwiftWireRequests(unittest.TestCase):
         self.assertIn("cancelDestructiveConfirmation(", AGY_VIEWS)
         self.assertNotIn("func unbindAntigravityAccount(", STORE)
         self.assertIn("beginDestructiveConfirmation(", SHEETS + AGY_VIEWS)
+        self.assertIn("DynamicAgentAccountWorkspaceView", SHEETS)
+        self.assertIn("beginDynamicAgentDestructiveConfirmation(", SHEETS)
+        self.assertIn("cancelDynamicAgentDestructiveConfirmation(", SHEETS)
         self.assertIn('"prepare-confirm"', DESTRUCTIVE_WIRE)
 
     def test_sync_scopes_stay_separate(self):
@@ -311,9 +314,16 @@ class SwiftToRustService(unittest.TestCase):
             finally:
                 self.home = old_home
 
-        # 2. R78: Partial conversation revoke preserves remaining authorized conversations
+        # 2. R78 + R87: Partial conversation revoke cancels dropped grant while surviving Grant 2 EXECUTES to disk!
         self.save_slot("A")
         self.save_slot("B")
+        sessions_a = Path(self.home) / ".cache/io.darwin.prefetch/codex-ws/a/sessions"
+        sessions_a.mkdir(parents=True, exist_ok=True)
+        for cid in ("conv-keep", "conv-drop"):
+            (sessions_a / f"{cid}.jsonl").write_text(
+                json.dumps({"id": f"m-{cid}", "role": "user", "content": f"Body {cid}"}) + "\n",
+                encoding="utf-8",
+            )
         m_cur = self.engine(["config", "matrix"])["matrix"]
         sc = {"kind": "cells", "patches": [{"agent_id": "chatgpt", "policy_id": "conversation_sync", "value": True}]}
         pv = self.engine(["config", "preview-cells"], {
@@ -336,12 +346,51 @@ class SwiftToRustService(unittest.TestCase):
         self.engine(["conversation", "auth-save", *pair, "--apply"], req)
 
         shown = self.engine(["conversation", "auth-show", *pair])
+        id_exp = {
+            "source_archive_id": shown["source_archive_id"],
+            "source_archive_revision": shown["source_archive_revision"],
+            "target_archive_id": shown["target_archive_id"],
+            "target_archive_revision": shown["target_archive_revision"],
+            "source_data_domain": shown["source_data_domain"],
+            "target_data_domain": shown["target_data_domain"],
+            "expected_relation_revision": shown["revision"],
+            "expected_policy_epoch": shown["policy_epoch"],
+        }
+        grant_drop = self.engine(["conversation", "preview-one-shot", *pair], {
+            "operation_id": "wire-grant-drop",
+            "conversation_ids": ["conv-drop"],
+            **id_exp,
+        })["one_shot_grant_id"]
+        grant_keep = self.engine(["conversation", "preview-one-shot", *pair], {
+            "operation_id": "wire-grant-keep",
+            "conversation_ids": ["conv-keep"],
+            **id_exp,
+        })["one_shot_grant_id"]
+
         shown["_specific_ids"] = ["conv-drop"]
         self.engine(["conversation", "auth-revoke", *pair, "--apply"], self.swift("auth-revoke", shown))
         after_partial = self.engine(["conversation", "auth-show", *pair])
         self.assertEqual(after_partial["authorization_status"], "saved")
         self.assertEqual(after_partial["manual_authorized_conversation_ids"], ["conv-keep"])
         self.assertEqual(after_partial["auto_authorized_conversation_ids"], ["conv-keep"])
+
+        # Grant 1 (`conv-drop`) fails closed, whereas surviving Grant 2 (`conv-keep`) EXECUTES to disk!
+        self.engine(["conversation", "sync", *pair, "--apply"], {
+            "operation_id": "wire-grant-drop",
+            "conversation_ids": ["conv-drop"],
+            "one_shot_grant_id": grant_drop,
+            **id_exp,
+        }, code="one_shot_grant_already_consumed")
+        exec_keep = self.engine(["conversation", "sync", *pair, "--apply"], {
+            "operation_id": "wire-grant-keep",
+            "conversation_ids": ["conv-keep"],
+            "one_shot_grant_id": grant_keep,
+            **id_exp,
+        })
+        self.assertEqual(exec_keep["status"], "ok")
+        self.assertEqual(exec_keep["created_count"], 1)
+        listed_b = self.engine(["conversation", "list", "--product", "chatgpt", "--slot", "B"])
+        self.assertEqual(len(listed_b["conversations"]), 1)
 
 
 if __name__ == "__main__":

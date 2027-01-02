@@ -221,50 +221,45 @@ fn invalid(detail: &str) -> CoreError {
 
 impl Config {
     pub fn default_for_new_install() -> Self {
-        let catalog = CatalogRegistry::production();
+        Self::default_for_new_install_in(CatalogRegistry::production())
+    }
+
+    /// Pure capability- and catalog-driven Schema-4 initial configuration (R88):
+    /// - Zero `agent.id == ...` product-name branches; any newly registered Agent receives
+    ///   identical capability-derived cells.
+    /// - Zero unconfirmed `"force"` pre-approvals (`force_approved_cells` is strictly empty
+    ///   until the user confirms a preset, onboarding plan, or `apply-cells` commit).
+    pub fn default_for_new_install_in(catalog: &CatalogRegistry) -> Self {
         let mut policy_cells: BTreeMap<String, BTreeMap<String, PolicyValue>> = BTreeMap::new();
-        let mut force_approved_cells: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
         for agent in catalog.agents() {
+            let has_gui_client = agent.clients.iter().any(|c| {
+                matches!(
+                    c.role,
+                    crate::agent_registry::ClientRole::Desktop
+                        | crate::agent_registry::ClientRole::Ide
+                )
+            });
+            let supports_hot_reload =
+                agent.has_capability(crate::agent_registry::NativeCapability::AccountHotReload);
+
             for row in catalog.policies() {
                 if !catalog.evaluate_cell_applicability(agent, row).is_editable() {
                     continue;
                 }
                 let val = if let Some(crit) = row.risk_criterion_id {
-                    let action = if crit == "session" && agent.id != "claude" {
-                        "close"
-                    } else {
-                        "force"
-                    };
-                    if action == "force" {
-                        let list = force_approved_cells
-                            .entry(agent.id.to_owned())
-                            .or_default();
-                        if !list.iter().any(|p| p == row.policy_id) {
-                            list.push(row.policy_id.to_owned());
-                            list.sort();
-                        }
-                    }
-                    Some(PolicyValue::Text(action.into()))
+                    Some(PolicyValue::Text(
+                        catalog.unset_risk_action_fallback(agent, crit),
+                    ))
                 } else {
                     match row.policy_id {
-                        "strict_heartbeat"
-                        | "require_english"
-                        | "require_same_account"
-                        | "confirm_new_version" => Some(PolicyValue::Bool(agent.id == "claude")),
-                        "require_exit_on_switch" => {
-                            Some(PolicyValue::Bool(agent.id != "antigravity"))
-                        }
-                        "adopt_external"
-                        | "require_residential_asn"
-                        | "require_routing"
-                        | "require_dns"
-                        | "require_webrtc" => Some(PolicyValue::Bool(false)),
+                        "strict_heartbeat" => Some(PolicyValue::Bool(has_gui_client)),
+                        "require_exit_on_switch" => Some(PolicyValue::Bool(!supports_hot_reload)),
                         "require_system_location_off"
                         | "require_browser_location_off"
                         | "require_ipv6_off" => Some(PolicyValue::Bool(true)),
                         "conversation_sync" => None,
-                        _ => None,
+                        _ => Some(row.unset_effective_fallback.clone()),
                     }
                 };
                 if let Some(v) = val {
@@ -281,7 +276,7 @@ impl Config {
             revision: Some(1),
             network_backend: Some(NetworkBackendKind::PfKernel),
             policy_cells,
-            force_approved_cells,
+            force_approved_cells: BTreeMap::new(),
             ..Self::default()
         }
     }
@@ -2699,10 +2694,11 @@ mod protection_tests {
     }
 
     #[test]
-    fn new_install_defaults_both_claude_and_openai_to_force_across_all_residence_drift_codes() {
+    fn new_install_defaults_all_agents_by_capability_without_unconfirmed_force_grants() {
         let new_install = Config::default_for_new_install();
         assert_eq!(new_install.schema, 4);
         assert!(new_install.is_matrix_authoritative());
+        assert!(new_install.force_approved_cells.is_empty());
         assert!(new_install.gpt_force_approved_v1.is_empty());
         for code in [
             "egress_ip_changed",
@@ -2714,9 +2710,10 @@ mod protection_tests {
             "dns_egress_changed",
             "webrtc_egress_changed",
         ] {
-            assert_eq!(new_install.close_action(code, Provider::Claude), "force", "{code}");
-            assert_eq!(new_install.close_action(code, Provider::Chatgpt), "force", "{code}");
-            assert_eq!(new_install.close_action(code, Provider::Codex), "force", "{code}");
+            assert_eq!(new_install.close_action(code, Provider::Claude), "close", "{code}");
+            assert_eq!(new_install.close_action(code, Provider::Chatgpt), "close", "{code}");
+            assert_eq!(new_install.close_action(code, Provider::Codex), "close", "{code}");
+            assert_eq!(new_install.close_action(code, Provider::Antigravity), "close", "{code}");
         }
         let roundtripped = Config::from_value(new_install.value().unwrap()).unwrap();
         assert_eq!(roundtripped, new_install);

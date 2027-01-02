@@ -1732,6 +1732,8 @@ impl CatalogRegistry {
     }
 
     /// Resolves the fallback risk action for an agent & criterion when no explicit cell is set.
+    /// Purely capability-driven with zero product-name or legacy-family branches (R88):
+    /// unconfirmed cells never default to `"force"`.
     pub fn unset_risk_action_fallback(&self, agent: &AgentManifest, criterion_id: &str) -> String {
         let can_terminate = agent.clients.iter().any(|c| {
             c.capabilities
@@ -1740,15 +1742,9 @@ impl CatalogRegistry {
         if !can_terminate {
             return "warn".into();
         }
-        if let Some(fam) = agent
-            .legacy_compat
-            .as_ref()
-            .and_then(|lc| PolicyCatalog::family(lc.policy_family))
-        {
-            return PolicyCatalog::fallback_action(fam, criterion_id).to_owned();
-        }
         PolicyCatalog::criterion(criterion_id)
             .and_then(|c| c.default_action)
+            .filter(|&a| a != "force")
             .unwrap_or("close")
             .to_owned()
     }

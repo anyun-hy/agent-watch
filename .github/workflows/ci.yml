@@ -108,7 +108,8 @@ jobs:
             --test remediation_r01_r30_contracts \
             --test remediation_r31_r48_contracts \
             --test remediation_r49_r66_contracts \
-            --test remediation_r67_r84_contracts
+            --test remediation_r67_r84_contracts \
+            --test remediation_r85_r96_contracts
           cargo test -p agent-watch-engine --test local_commands
           python3 -m unittest \
             tools/tests/test_architecture_boundaries.py \

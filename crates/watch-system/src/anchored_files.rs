@@ -250,6 +250,98 @@ impl Dir {
     }
 }
 
+/// Exclusive `O_NOFOLLOW` descriptor-bound regular-file overwrite Outcome (R92).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifiedOverwriteError {
+    SymlinkTarget,
+    TargetChanged,
+    Busy,
+    IoFailed,
+}
+
+/// Atomically opens `dest` once with `O_RDWR | O_NOFOLLOW` (no `O_CREAT`, no `O_TRUNC` before check),
+/// acquires an exclusive `flock(LOCK_EX | LOCK_NB)`, verifies `fstat(fd)` matches `expected`
+/// `(dev, ino, size, mtime_sec, mtime_nsec)` with `S_ISREG` and `st_nlink == 1`, and then truncates,
+/// writes `bytes`, and `fsync`s directly through that open file descriptor (zero path-based `rename` TOCTOU, R92).
+pub fn overwrite_verified_regular_file_in_place(
+    dest: &Path,
+    expected_dev: u64,
+    expected_ino: u64,
+    expected_size: u64,
+    expected_mtime_sec: i64,
+    expected_mtime_nsec: i64,
+    bytes: &[u8],
+) -> std::result::Result<(), VerifiedOverwriteError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+
+    let lmeta = std::fs::symlink_metadata(dest).map_err(|_| VerifiedOverwriteError::TargetChanged)?;
+    if lmeta.file_type().is_symlink() {
+        return Err(VerifiedOverwriteError::SymlinkTarget);
+    }
+    if !lmeta.file_type().is_file() {
+        return Err(VerifiedOverwriteError::TargetChanged);
+    }
+
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(dest)
+    {
+        Ok(f) => f,
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(VerifiedOverwriteError::SymlinkTarget);
+        }
+        Err(_) => return Err(VerifiedOverwriteError::TargetChanged),
+    };
+
+    let lock_rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if lock_rc != 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            return Err(VerifiedOverwriteError::Busy);
+        }
+        return Err(VerifiedOverwriteError::IoFailed);
+    }
+
+    let fmeta = file
+        .metadata()
+        .map_err(|_| VerifiedOverwriteError::TargetChanged)?;
+    if fmeta.file_type().is_symlink() {
+        return Err(VerifiedOverwriteError::SymlinkTarget);
+    }
+    let matches_expected = |m: &Metadata| {
+        m.file_type().is_file()
+            && !m.file_type().is_fifo()
+            && !m.file_type().is_socket()
+            && m.nlink() == 1
+            && m.dev() == expected_dev
+            && m.ino() == expected_ino
+            && m.len() == expected_size
+            && m.mtime() == expected_mtime_sec
+            && m.mtime_nsec() == expected_mtime_nsec
+    };
+    if !matches_expected(&lmeta) || !matches_expected(&fmeta) {
+        return Err(VerifiedOverwriteError::TargetChanged);
+    }
+
+    // Clear O_NONBLOCK before writing full payload through the verified descriptor.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags >= 0 {
+        let _ = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+    }
+
+    file.set_len(0)
+        .and_then(|_| {
+            use std::io::Seek;
+            file.seek(std::io::SeekFrom::Start(0))
+        })
+        .and_then(|_| file.write_all(bytes))
+        .and_then(|_| file.sync_all())
+        .map_err(|_| VerifiedOverwriteError::IoFailed)?;
+    Ok(())
+}
+
 /// Clone a single regular file via macOS APFS copy-on-write (`fclonefileat`)
 /// without following symlinks on the source file or target parent directory.
 ///

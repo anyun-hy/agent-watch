@@ -238,7 +238,8 @@ fn fresh_new_install_schema2_defaults_save_cleanly_while_forged_partial_markers_
         .save(Config::default_for_new_install().value().unwrap())
         .unwrap();
     assert_eq!(saved.schema, 4);
-    assert_eq!(saved.close_action("egress_ip_changed", Provider::Codex), "force");
-    assert_eq!(saved.close_action("egress_country_changed", Provider::Chatgpt), "force");
-    assert_eq!(saved.close_action("egress_ip_changed", Provider::Claude), "force");
+    assert!(saved.force_approved_cells.is_empty());
+    assert_eq!(saved.close_action("egress_ip_changed", Provider::Codex), "close");
+    assert_eq!(saved.close_action("egress_country_changed", Provider::Chatgpt), "close");
+    assert_eq!(saved.close_action("egress_ip_changed", Provider::Claude), "close");
 }

@@ -781,6 +781,15 @@ fn tag_apply_commits_all_three_files_and_only_tag_baseline_fields() {
 #[test]
 fn injected_action_failure_rolls_back_only_its_fresh_journal() {
     let (home, store) = store();
+    let mut cfg = Config::default_for_new_install();
+    cfg.set_policy_cell(
+        "claude",
+        "require_english",
+        agent_watch_core::microkernel_catalog::PolicyValue::Bool(true),
+    );
+    store
+        .atomic_json(&store.paths.config(), &cfg.value().unwrap())
+        .unwrap();
     let zones: ZoneCatalog = serde_json::from_value(json!({"JP":["Asia/Tokyo"]})).unwrap();
     let mut f = seatbelt_fake();
     f.fail_action = Some("language".into());

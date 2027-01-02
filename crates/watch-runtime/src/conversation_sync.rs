@@ -153,7 +153,7 @@ pub struct WrittenReplicaDigests {
 pub trait AgentConversationAdapter: Send + Sync {
     fn agent_id(&self) -> &'static str;
 
-    fn slot_data_domain(&self, slot: &str) -> String;
+    fn slot_data_domain(&self, store: &StateStore, slot: &str) -> String;
 
     fn is_target_view_readable(&self, store: &StateStore, slot: &str) -> bool;
 
@@ -324,6 +324,7 @@ pub fn revoke_archive_sync_authorizations(
             rel.auto_authorized_conversation_ids.clear();
             rel.authorized_conversation_ids.clear();
             rel.scope_schema_version = 2;
+            rel.direction_epoch = rel.direction_epoch.saturating_add(1);
             rel.revision = rel.revision.saturating_add(1);
             revoked_count += 1;
         }
@@ -406,6 +407,41 @@ fn require_identity(expectation: Option<&SyncIdentityExpectation>) -> Result<&Sy
     expectation.ok_or_else(|| CoreError::new("missing_sync_identity", "提交会话操作必须携带所见归档、资料域、关系修订和权限代次"))
 }
 
+fn verify_data_domain_compatible(expected_or_stored: &str, current_physical: &str) -> bool {
+    !expected_or_stored.is_empty()
+        && canonicalize_physical_data_domain(expected_or_stored)
+            == canonicalize_physical_data_domain(current_physical)
+}
+
+fn current_process_owner_stamp() -> (Option<u32>, Option<u64>, Option<u32>) {
+    let pid = std::process::id();
+    match agent_watch_system::inspect_process_identity(pid) {
+        Some(ident) => (
+            Some(pid),
+            Some(ident.start_seconds),
+            Some(ident.start_microseconds),
+        ),
+        None => (Some(pid), None, None),
+    }
+}
+
+fn ledger_owner_process_is_alive(ledger: &SyncOperationLedgerEntry) -> bool {
+    let Some(pid) = ledger.owner_pid.filter(|&p| p > 1) else {
+        // Legacy or synthetic entries without an owner PID remain treated as live in-progress.
+        return true;
+    };
+    let Some(live) = agent_watch_system::inspect_process_identity(pid) else {
+        return false;
+    };
+    match (ledger.owner_start_seconds, ledger.owner_start_microseconds) {
+        (Some(sec), Some(usec)) => {
+            live.start_seconds == sec && live.start_microseconds == usec
+        }
+        (Some(sec), None) => live.start_seconds == sec,
+        _ => true,
+    }
+}
+
 fn verify_identity_expectation(
     exp: &SyncIdentityExpectation,
     src_entry: &ArchiveSlotEntryV2,
@@ -442,13 +478,13 @@ fn verify_identity_expectation(
             "目标账号归档修订已更新，请重新核验后再提交",
         ));
     }
-    if exp.source_data_domain.is_empty() || exp.source_data_domain != src_domain {
+    if !verify_data_domain_compatible(&exp.source_data_domain, src_domain) {
         return Err(CoreError::new(
             "sync_data_domain_changed",
             "来源账号资料域与确认时不一致，操作已被拒绝",
         ));
     }
-    if exp.target_data_domain.is_empty() || exp.target_data_domain != dst_domain {
+    if !verify_data_domain_compatible(&exp.target_data_domain, dst_domain) {
         return Err(CoreError::new(
             "sync_data_domain_changed",
             "目标账号资料域与确认时不一致，操作已被拒绝",
@@ -474,12 +510,19 @@ fn relation_matches_binding(
     target_domain: &str,
     policy_epoch: u64,
 ) -> bool {
+    let legacy_logical_ok = |stored: &str, current: &str, slot: &str| {
+        verify_data_domain_compatible(stored, current)
+            || (!stored.contains('/')
+                && stored
+                    .rsplit_once(':')
+                    .is_some_and(|(_, s)| s.eq_ignore_ascii_case(slot)))
+    };
     relation.source_archive_id == source.archive_id
         && relation.target_archive_id == target.archive_id
         && relation.source_archive_revision == source.revision
         && relation.target_archive_revision == target.revision
-        && relation.source_data_domain == source_domain
-        && relation.target_data_domain == target_domain
+        && legacy_logical_ok(&relation.source_data_domain, source_domain, &source.slot_id)
+        && legacy_logical_ok(&relation.target_data_domain, target_domain, &target.slot_id)
         && relation.authorized_policy_epoch == Some(policy_epoch)
 }
 
@@ -573,8 +616,8 @@ pub fn query_sync_authorization_in(
 
         let src_arc = src_entry.as_ref().map(|e| e.archive_id.clone());
         let dst_arc = dst_entry.as_ref().map(|e| e.archive_id.clone());
-        let src_domain = adapter.slot_data_domain(src_slot);
-        let dst_domain = adapter.slot_data_domain(dst_slot);
+        let src_domain = adapter.slot_data_domain(store, src_slot);
+        let dst_domain = adapter.slot_data_domain(store, dst_slot);
         let grade = probe_verified_target_continuation_grade_with(store, manifest, adapter, dst_slot);
 
         let mut matched_rel = match (src_arc.as_deref(), dst_arc.as_deref()) {
@@ -747,11 +790,11 @@ pub fn preview_sync_authorization_change(
         "source_slot": src_slot,
         "source_archive_id": src_entry.archive_id,
         "source_archive_revision": src_entry.revision,
-        "source_data_domain": adapter.slot_data_domain(src_slot),
+        "source_data_domain": adapter.slot_data_domain(store, src_slot),
         "target_slot": dst_slot,
         "target_archive_id": dst_entry.archive_id,
         "target_archive_revision": dst_entry.revision,
-        "target_data_domain": adapter.slot_data_domain(dst_slot),
+        "target_data_domain": adapter.slot_data_domain(store, dst_slot),
         "expected_revision": current_rev,
         "next_revision": current_rev.saturating_add(1),
         "proposed": {
@@ -881,8 +924,8 @@ pub fn save_sync_authorization_in(
         r.source_archive_id == src_entry.archive_id && r.target_archive_id == dst_entry.archive_id
     });
     let current_rev = existing_idx.map(|i| doc.relations[i].revision).unwrap_or(0);
-    let src_domain = adapter.slot_data_domain(src_slot);
-    let dst_domain = adapter.slot_data_domain(dst_slot);
+    let src_domain = adapter.slot_data_domain(store, src_slot);
+    let dst_domain = adapter.slot_data_domain(store, dst_slot);
 
     let exp = require_identity(identity_expectation)?;
     if expected_revision != exp.expected_relation_revision {
@@ -927,6 +970,52 @@ pub fn save_sync_authorization_in(
     }
 
     let next_rev = current_rev.saturating_add(1);
+    let old_rel = existing_idx.map(|i| &doc.relations[i]);
+    let prev_dir_epoch = old_rel.map(|r| r.direction_epoch).unwrap_or(0);
+    let direction_wide_revoked_or_changed = match old_rel {
+        Some(old) => {
+            (!enabled && old.enabled)
+                || (!allow_manual_sync && old.allow_manual_sync)
+                || (old.auto_sync_after_switch && !(policy_enabled && auto_sync_after_switch))
+                || old.source_archive_id != src_entry.archive_id
+                || old.target_archive_id != dst_entry.archive_id
+                || old.source_archive_revision != src_entry.revision
+                || old.target_archive_revision != dst_entry.revision
+                || !verify_data_domain_compatible(&old.source_data_domain, &src_domain)
+                || !verify_data_domain_compatible(&old.target_data_domain, &dst_domain)
+        }
+        None => !enabled,
+    };
+    let next_dir_epoch = if direction_wide_revoked_or_changed {
+        prev_dir_epoch.saturating_add(1)
+    } else {
+        prev_dir_epoch
+    };
+
+    let mut conv_revs = old_rel
+        .map(|r| r.conversation_revisions.clone())
+        .unwrap_or_default();
+    let mut changed_convs = BTreeSet::new();
+    if let Some(old) = old_rel {
+        let old_m = old.effective_manual_ids();
+        let new_m: BTreeSet<String> = clean_manual.iter().cloned().collect();
+        for cid in old_m.symmetric_difference(&new_m) {
+            changed_convs.insert(cid.clone());
+        }
+        let old_a = old.effective_auto_ids();
+        let new_a: BTreeSet<String> = clean_auto.iter().cloned().collect();
+        for cid in old_a.symmetric_difference(&new_a) {
+            changed_convs.insert(cid.clone());
+        }
+    } else {
+        changed_convs.extend(clean_manual.iter().cloned());
+        changed_convs.extend(clean_auto.iter().cloned());
+    }
+    for cid in &changed_convs {
+        let e = conv_revs.entry(cid.clone()).or_insert(0);
+        *e = e.saturating_add(1);
+    }
+
     let saved_rel = ConversationSyncRelation {
         agent_id: manifest.id.to_owned(),
         source_archive_id: src_entry.archive_id.clone(),
@@ -946,16 +1035,24 @@ pub fn save_sync_authorization_in(
         enabled,
         frozen: existing_idx.is_some_and(|i| doc.relations[i].frozen),
         revision: next_rev,
+        direction_epoch: next_dir_epoch,
+        conversation_revisions: conv_revs,
     };
 
     match existing_idx {
         Some(i) => doc.relations[i] = saved_rel.clone(),
         None => doc.relations.push(saved_rel.clone()),
     }
-    // Any mutation of `A -> B` relation invalidates outstanding unconsumed one-shot grants for `A -> B` (R32).
+    // R87: Direction-wide disable/trigger-disable invalidates all grants for `A -> B`;
+    // scope edits invalidate ONLY one-shot grants touching a conversation whose scope changed!
     for grant in doc.one_shot_grants.values_mut() {
         if grant.source_archive_id == src_entry.archive_id
             && grant.target_archive_id == dst_entry.archive_id
+            && (direction_wide_revoked_or_changed
+                || grant
+                    .conversation_digests
+                    .keys()
+                    .any(|cid| changed_convs.contains(cid)))
         {
             grant.revoke();
         }
@@ -1032,8 +1129,8 @@ pub fn revoke_sync_authorization_in(
         "target_slot_not_archived",
         "目标槽位尚未保存归档账号",
     )?;
-    let src_domain = adapter.slot_data_domain(src_slot);
-    let dst_domain = adapter.slot_data_domain(dst_slot);
+    let src_domain = adapter.slot_data_domain(store, src_slot);
+    let dst_domain = adapter.slot_data_domain(store, dst_slot);
 
     let mut doc = load_sync_doc(store, manifest.id)?;
     let current_rev = doc
@@ -1115,6 +1212,7 @@ pub fn revoke_sync_authorization_in(
         rel.auto_authorized_conversation_ids.clear();
         rel.authorized_conversation_ids.clear();
         rel.scope_schema_version = 2;
+        rel.direction_epoch = rel.direction_epoch.saturating_add(1);
     } else {
         let drop_set: BTreeSet<&str> =
             specific_conversation_ids.iter().map(String::as_str).collect();
@@ -1130,6 +1228,13 @@ pub fn revoke_sync_authorization_in(
             .retain(|id| !drop_set.contains(id.as_str()));
         rel.auto_authorized_conversation_ids
             .retain(|id| !drop_set.contains(id.as_str()));
+        for &cid in &drop_set {
+            let entry = rel
+                .conversation_revisions
+                .entry(cid.to_owned())
+                .or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
     }
     rel.revision = rel.revision.saturating_add(1);
     let updated_rel = rel.clone();
@@ -1226,7 +1331,7 @@ pub fn list_slot_conversations_in(
         "slot": norm_slot,
         "archive_id": archive_id,
         "archive_revision": entry.as_ref().map(|e| e.revision).unwrap_or(0),
-        "data_domain": adapter.slot_data_domain(norm_slot),
+        "data_domain": adapter.slot_data_domain(store, norm_slot),
         "conversation_sync_policy_enabled": cfg.conversation_sync_enabled_for_agent_in(catalog, manifest.id),
         "conversation_sync_policy_epoch": cfg.conversation_sync_policy_epoch(manifest.id),
         "target_continuation_grade": grade.as_str(),
@@ -1389,7 +1494,7 @@ pub fn preview_cross_account_sync(
         "target_archive_id": dst_entry.archive_id,
         "target_archive_revision": dst_entry.revision,
         "authorized": rel.is_some_and(|r| {
-            relation_matches_binding(r, &src_entry, &dst_entry, &adapter.slot_data_domain(src_slot), &adapter.slot_data_domain(dst_slot), epoch)
+            relation_matches_binding(r, &src_entry, &dst_entry, &adapter.slot_data_domain(store, src_slot), &adapter.slot_data_domain(store, dst_slot), epoch)
                 && selected_records.iter().all(|record| r.authorizes_manual_conversation(&record.source_conversation_id))
         }),
         "auth_revision": rel.map(|r| r.revision).unwrap_or(0),
@@ -1469,8 +1574,8 @@ pub fn preview_one_shot_sync_grant(
     }
     verify_sync_pair_still_current(store, catalog, manifest.id, &src_entry, &dst_entry)?;
     let mut doc = load_sync_doc(store, manifest.id)?;
-    let src_domain = adapter.slot_data_domain(src_slot);
-    let dst_domain = adapter.slot_data_domain(dst_slot);
+    let src_domain = adapter.slot_data_domain(store, src_slot);
+    let dst_domain = adapter.slot_data_domain(store, dst_slot);
 
     let existing_rel = doc.relations.iter().find(|r| {
         r.source_archive_id == src_entry.archive_id && r.target_archive_id == dst_entry.archive_id
@@ -1530,9 +1635,15 @@ pub fn preview_one_shot_sync_grant(
     let issued = now_ms();
     let grant_id = format!("osg-{}", uuid::Uuid::new_v4().simple());
     let mut conv_digests = BTreeMap::new();
+    let mut conv_revs = BTreeMap::new();
     for rec in &selected_records {
         conv_digests.insert(rec.source_conversation_id.clone(), rec.record_digest.clone());
+        let crev = existing_rel
+            .map(|r| r.conversation_revision(&rec.source_conversation_id))
+            .unwrap_or(0);
+        conv_revs.insert(rec.source_conversation_id.clone(), crev);
     }
+    let current_dir_epoch = existing_rel.map(|r| r.direction_epoch).unwrap_or(0);
     let grant = OneShotSyncGrant {
         grant_id: grant_id.clone(),
         operation_id: op_id.to_owned(),
@@ -1548,6 +1659,8 @@ pub fn preview_one_shot_sync_grant(
         conversation_digests: conv_digests,
         policy_epoch,
         relation_revision: current_rel_rev,
+        direction_epoch: current_dir_epoch,
+        conversation_revisions: conv_revs,
         trigger_mode: "one_shot_manual".into(),
         allow_degraded: allow_degraded_mode,
         issued_at_ms: issued,
@@ -1815,12 +1928,13 @@ fn execute_authorized_sync_internal<'a>(
             .join(",")
     );
 
-    let expected_src_domain = adapter.slot_data_domain(src_slot);
-    let expected_dst_domain = adapter.slot_data_domain(dst_slot);
+    let expected_src_domain = adapter.slot_data_domain(store, src_slot);
+    let expected_dst_domain = adapter.slot_data_domain(store, dst_slot);
 
     // Phase 2: Short `"cs-auth-<sha256>"` lock to check idempotency/in-flight ledger and verify initial 4-layer permission / one-shot grant!
     let mut prior_ledger_entry: Option<SyncOperationLedgerEntry> = None;
-    let initial_rel_revision: Option<u64> = {
+    let mut resuming_crashed_one_shot = false;
+    let (initial_dir_epoch, initial_conv_revs): (Option<u64>, BTreeMap<String, u64>) = {
         let _auth_lock = store.lock(
             &sync_auth_lock_name(manifest.id),
             Some("conv_sync_init_check"),
@@ -1838,8 +1952,8 @@ fn execute_authorized_sync_internal<'a>(
         }
         let mut doc = load_sync_doc(store, manifest.id)?;
 
-        // R79: Check `operations_ledger` BEFORE relational checks for parameter-conflict detection
-        // and in-progress / completed idempotent replay!
+        // R79 / R91: Check `operations_ledger` BEFORE relational checks for parameter-conflict detection,
+        // live-owner in-progress status, dead-owner crash takeover, and completed idempotent replay!
         if let Some(ledger) = doc.operations_ledger.get(op_id).cloned() {
             if ledger.fingerprint != fingerprint {
                 return Err(CoreError::new(
@@ -1849,22 +1963,27 @@ fn execute_authorized_sync_internal<'a>(
             }
             match ledger.status {
                 SyncOperationLedgerStatus::InProgress => {
-                    return Ok(json!({
-                        "status": "in_progress",
-                        "idempotent_replay": true,
-                        "operation_id": op_id,
-                        "agent_id": manifest.id,
-                        "source_slot": src_slot,
-                        "target_slot": dst_slot,
-                        "completed_count": ledger.completed_conversation_ids.len(),
-                        "total_count": selected_records.len(),
-                        "created_count": ledger.created_count,
-                        "appended_count": ledger.appended_count,
-                        "forked_count": ledger.forked_count,
-                        "unchanged_count": ledger.unchanged_count,
-                        "continuation_grade": grade.as_str(),
-                        "grants_launch_permission": false,
-                    }));
+                    if ledger_owner_process_is_alive(&ledger) {
+                        return Ok(json!({
+                            "status": "in_progress",
+                            "idempotent_replay": true,
+                            "operation_id": op_id,
+                            "agent_id": manifest.id,
+                            "source_slot": src_slot,
+                            "target_slot": dst_slot,
+                            "completed_count": ledger.completed_conversation_ids.len(),
+                            "total_count": selected_records.len(),
+                            "created_count": ledger.created_count,
+                            "appended_count": ledger.appended_count,
+                            "forked_count": ledger.forked_count,
+                            "unchanged_count": ledger.unchanged_count,
+                            "continuation_grade": grade.as_str(),
+                            "grants_launch_permission": false,
+                        }));
+                    }
+                    // Previous worker process crashed or exited mid-batch! Take over remaining items (R91).
+                    prior_ledger_entry = Some(ledger);
+                    resuming_crashed_one_shot = one_shot_grant_id.is_some();
                 }
                 SyncOperationLedgerStatus::Completed => {
                     return Ok(json!({
@@ -1886,6 +2005,7 @@ fn execute_authorized_sync_internal<'a>(
                 SyncOperationLedgerStatus::PartiallyCompleted
                 | SyncOperationLedgerStatus::PendingVerification => {
                     prior_ledger_entry = Some(ledger);
+                    resuming_crashed_one_shot = one_shot_grant_id.is_some();
                 }
             }
         }
@@ -1895,11 +2015,24 @@ fn execute_authorized_sync_internal<'a>(
                 && r.target_archive_id == dst_entry.archive_id
         });
         let cur_rel_rev = existing_rel.map(|r| r.revision).unwrap_or(0);
+        let cur_dir_epoch = existing_rel.map(|r| r.direction_epoch).unwrap_or(0);
 
         {
             let exp = require_identity(identity_expectation)?;
+            let effective_expected_rev = if one_shot_grant_id.is_some() {
+                // R87: For a previewed OneShotSyncGrant, partial revocation of unrelated conversations
+                // bumps `cur_rel_rev` while keeping `direction_epoch` and this grant's `conversation_revisions`
+                // intact; validate against `cur_rel_rev` so granular grant checks decide per-conversation validity!
+                cur_rel_rev
+            } else {
+                exp.expected_relation_revision
+            };
+            let adjusted_exp = SyncIdentityExpectation {
+                expected_relation_revision: effective_expected_rev,
+                ..exp.clone()
+            };
             verify_identity_expectation(
-                exp,
+                &adjusted_exp,
                 &src_entry,
                 &dst_entry,
                 &expected_src_domain,
@@ -1935,16 +2068,30 @@ fn execute_authorized_sync_internal<'a>(
                     "该方向同步关系涉及已解绑或身份变更归档，当前处于冻结状态",
                 ));
             }
-            if (!rel.source_data_domain.is_empty() && rel.source_data_domain != expected_src_domain)
-                || (!rel.target_data_domain.is_empty()
-                    && rel.target_data_domain != expected_dst_domain)
-            {
+            let src_dom_ok = rel.source_data_domain.is_empty()
+                || verify_data_domain_compatible(&rel.source_data_domain, &expected_src_domain)
+                || (!rel.source_data_domain.contains('/')
+                    && rel
+                        .source_data_domain
+                        .rsplit_once(':')
+                        .is_some_and(|(_, s)| s.eq_ignore_ascii_case(src_slot)));
+            let dst_dom_ok = rel.target_data_domain.is_empty()
+                || verify_data_domain_compatible(&rel.target_data_domain, &expected_dst_domain)
+                || (!rel.target_data_domain.contains('/')
+                    && rel
+                        .target_data_domain
+                        .rsplit_once(':')
+                        .is_some_and(|(_, s)| s.eq_ignore_ascii_case(dst_slot)));
+            if !src_dom_ok || !dst_dom_ok {
                 return Err(CoreError::new(
                     "sync_data_domain_changed",
                     "来源或目标账号的资料域已发生变化，同步已停止核验",
                 ));
             }
         }
+
+        let (owner_pid, owner_start_seconds, owner_start_microseconds) =
+            current_process_owner_stamp();
 
         if let Some(gid) = one_shot_grant_id {
             if is_post_switch_auto_trigger {
@@ -1959,7 +2106,9 @@ fn execute_authorized_sync_internal<'a>(
                     "一次性同步确认令牌不存在或已失效",
                 ));
             };
-            if !grant.is_ready() {
+            let claimable_after_crash =
+                resuming_crashed_one_shot && grant.state == OneShotGrantState::Claimed;
+            if !grant.is_ready() && !claimable_after_crash {
                 return Err(CoreError::new(
                     "one_shot_grant_already_consumed",
                     "该一次性同步确认已被消费或因权限变更失效，请重新预览确认",
@@ -1971,21 +2120,29 @@ fn execute_authorized_sync_internal<'a>(
                     "一次性同步确认已过期，请重新预览并确认",
                 ));
             }
+            let conv_revs_unchanged = grant.conversation_digests.keys().all(|cid| {
+                let current_conv_rev = existing_rel
+                    .map(|r| r.conversation_revision(cid))
+                    .unwrap_or(0);
+                let expected_conv_rev = grant.conversation_revisions.get(cid).copied().unwrap_or(0);
+                current_conv_rev == expected_conv_rev
+            });
             if grant.operation_id != op_id
                 || grant.agent_id != manifest.id
                 || grant.source_archive_id != src_entry.archive_id
                 || grant.source_archive_revision != src_entry.revision
                 || grant.target_archive_id != dst_entry.archive_id
                 || grant.target_archive_revision != dst_entry.revision
-                || grant.source_data_domain != expected_src_domain
-                || grant.target_data_domain != expected_dst_domain
+                || !verify_data_domain_compatible(&grant.source_data_domain, &expected_src_domain)
+                || !verify_data_domain_compatible(&grant.target_data_domain, &expected_dst_domain)
                 || grant.policy_epoch != initial_policy_epoch
                 || grant.allow_degraded != allow_degraded_mode
-                || grant.relation_revision != cur_rel_rev
+                || grant.direction_epoch != cur_dir_epoch
+                || !conv_revs_unchanged
             {
                 return Err(CoreError::new(
                     "one_shot_grant_target_mismatch",
-                    "一次性同步确认关联的目标账号、归档修订或权限代次已发生变化，请求已被拒绝",
+                    "一次性同步确认关联的目标账号、归档修订、方向纪元或会话授权已发生变化，请求已被拒绝",
                 ));
             }
             if grant.conversation_digests.len() != selected_records.len()
@@ -2036,11 +2193,14 @@ fn execute_authorized_sync_internal<'a>(
                     failed_count: 0,
                     pending_verification_count: 0,
                     cancellation_code: None,
+                    owner_pid,
+                    owner_start_seconds,
+                    owner_start_microseconds,
                     updated_at_ms: now_ms(),
                 },
             );
             save_sync_doc(store, &doc)?;
-            Some(cur_rel_rev)
+            (Some(cur_dir_epoch), grant.conversation_revisions.clone())
         } else {
             let Some(rel) = existing_rel.filter(|r| r.enabled) else {
                 return Err(CoreError::new(
@@ -2102,7 +2262,14 @@ fn execute_authorized_sync_internal<'a>(
                     }
                 }
             }
-            let rel_rev = rel.revision;
+            let dir_epoch = rel.direction_epoch;
+            let mut conv_revs = BTreeMap::new();
+            for rec in &selected_records {
+                conv_revs.insert(
+                    rec.source_conversation_id.clone(),
+                    rel.conversation_revision(&rec.source_conversation_id),
+                );
+            }
             let base = prior_ledger_entry.clone();
             doc.operations_ledger.insert(
                 op_id.to_owned(),
@@ -2121,11 +2288,14 @@ fn execute_authorized_sync_internal<'a>(
                     failed_count: 0,
                     pending_verification_count: 0,
                     cancellation_code: None,
+                    owner_pid,
+                    owner_start_seconds,
+                    owner_start_microseconds,
                     updated_at_ms: now_ms(),
                 },
             );
             save_sync_doc(store, &doc)?;
-            Some(rel_rev)
+            (Some(dir_epoch), conv_revs)
         }
     };
     // `_auth_lock` is now DROPPED! Concurrent `revoke_sync_authorization` can execute immediately!
@@ -2157,7 +2327,7 @@ fn execute_authorized_sync_internal<'a>(
         }
 
         // Fixed lock order: `conv-sync-target-<agent>-<domain_sha256>` -> `conv-sync-auth-<agent>`!
-        let dst_domain_for_lock = adapter.slot_data_domain(dst_slot);
+        let dst_domain_for_lock = adapter.slot_data_domain(store, dst_slot);
         let _target_lock = store.lock(
             &sync_target_domain_lock_name(manifest.id, &dst_domain_for_lock),
             Some("conv_sync_item_target"),
@@ -2221,13 +2391,26 @@ fn execute_authorized_sync_internal<'a>(
                 && r.target_archive_id == dst_entry.archive_id
         });
 
+        let item_conv_rev_expected = initial_conv_revs
+            .get(&rec.source_conversation_id)
+            .copied()
+            .unwrap_or(0);
         let item_still_authorized = if let Some(gid) = one_shot_grant_id {
+            let cur_dir_ep = cur_rel.map(|r| r.direction_epoch).unwrap_or(0);
+            let cur_conv_rev = cur_rel
+                .map(|r| r.conversation_revision(&rec.source_conversation_id))
+                .unwrap_or(0);
             let grant_ok = fresh_doc.one_shot_grants.get(gid).is_some_and(|g| {
                 g.state == OneShotGrantState::Claimed
                     && g.operation_id == op_id
                     && g.policy_epoch == initial_policy_epoch
                     && now_ms() <= g.expires_at_ms
-                    && g.relation_revision == cur_rel.map(|r| r.revision).unwrap_or(0)
+                    && g.direction_epoch == cur_dir_ep
+                    && g.conversation_revisions
+                        .get(&rec.source_conversation_id)
+                        .copied()
+                        .unwrap_or(0)
+                        == cur_conv_rev
             });
             let rel_ok = cur_rel.map_or(true, |r| !r.frozen && r.enabled && r.allow_manual_sync);
             grant_ok && rel_ok
@@ -2235,15 +2418,20 @@ fn execute_authorized_sync_internal<'a>(
             if rel.frozen || !rel.enabled {
                 false
             } else if is_post_switch_auto_trigger {
-                initial_rel_revision == Some(rel.revision)
+                initial_dir_epoch == Some(rel.direction_epoch)
+                    && rel.conversation_revision(&rec.source_conversation_id)
+                        == item_conv_rev_expected
                     && rel.authorizes_auto_conversation_at_epoch(
                         &rec.source_conversation_id,
                         initial_policy_epoch,
                     )
             } else {
-                // If authorization was modified mid-batch: if the whole trigger/direction was revoked
-                // or this specific conversation is no longer authorized (or revision changed unexpectedly), halt!
-                initial_rel_revision.map_or(true, |exp_r| rel.revision == exp_r)
+                // R87: Check direction_epoch AND this specific conversation's revision + scope membership!
+                // Partial revocation of Conversation 1 cancels Conversation 1 while allowing Conversation 2
+                // in an in-flight batch (or a separate operation) unless direction_epoch changed!
+                initial_dir_epoch.map_or(true, |exp_ep| rel.direction_epoch == exp_ep)
+                    && rel.conversation_revision(&rec.source_conversation_id)
+                        == item_conv_rev_expected
                     && rel.authorizes_manual_conversation(&rec.source_conversation_id)
             }
         } else {
@@ -2251,12 +2439,32 @@ fn execute_authorized_sync_internal<'a>(
         };
 
         if !item_still_authorized {
-            cancelled_count += total_items - idx;
-            cancellation_code = Some("sync_revoked_before_commit");
-            cancellation_msg = Some(
-                "同步执行期间授权已被撤销或修改，剩余未提交写入已立即停止".into(),
-            );
-            break;
+            // If only THIS specific conversation was partially revoked mid-batch while direction_epoch
+            // and other conversations in `selected_records` remain authorized, skip/cancel only this item
+            // when direction is still live, or abort remaining items when the entire direction was revoked!
+            let whole_direction_revoked = one_shot_grant_id.is_some()
+                || cur_rel.is_none_or(|r| {
+                    r.frozen
+                        || !r.enabled
+                        || initial_dir_epoch.is_some_and(|exp_ep| r.direction_epoch != exp_ep)
+                        || (is_post_switch_auto_trigger && !r.auto_sync_after_switch)
+                        || (!is_post_switch_auto_trigger && !r.allow_manual_sync)
+                });
+            if whole_direction_revoked {
+                cancelled_count += total_items - idx;
+                cancellation_code = Some("sync_revoked_before_commit");
+                cancellation_msg = Some(
+                    "同步执行期间授权已被撤销或修改，剩余未提交写入已立即停止".into(),
+                );
+                break;
+            } else {
+                cancelled_count += 1;
+                cancellation_code = Some("sync_revoked_before_commit");
+                cancellation_msg = Some(
+                    "部分对话在同步期间已被局部撤销授权，已跳过被撤销对话".into(),
+                );
+                continue;
+            }
         }
 
         let map_key = mapping_lookup_key(
@@ -2661,6 +2869,9 @@ fn execute_authorized_sync_internal<'a>(
                 failed_count,
                 pending_verification_count,
                 cancellation_code: cancellation_code.map(str::to_owned),
+                owner_pid: None,
+                owner_start_seconds: None,
+                owner_start_microseconds: None,
                 updated_at_ms: ts,
             },
         );
@@ -2736,8 +2947,8 @@ pub fn capture_pre_switch_authorized_snapshot(
             && rel.auto_sync_after_switch && !rel.is_auto_sync_paused_for_epoch(epoch)
     }) else { return Ok(None); };
     let adapter = adapters.require_for(manifest)?;
-    let source_domain = adapter.slot_data_domain(&source.slot_id);
-    let target_domain = adapter.slot_data_domain(&target.slot_id);
+    let source_domain = adapter.slot_data_domain(store, &source.slot_id);
+    let target_domain = adapter.slot_data_domain(store, &target.slot_id);
     if !relation_matches_binding(relation, source, target, &source_domain, &target_domain, epoch) {
         return Err(CoreError::new("sync_authorization_stale", "切号前会话授权的归档、资料域或权限代次已变更"));
     }
@@ -2933,7 +3144,7 @@ pub fn export_conversations_to_file_in(
             "导出前必须确认来源槽位的稳定账号归档身份，拒绝从未归档或身份未确认槽位导出",
         )
     })?;
-    let actual_domain = adapter.slot_data_domain(src_slot);
+    let actual_domain = adapter.slot_data_domain(store, src_slot);
     if exp.source_archive_id.trim().is_empty() || exp.source_archive_id != entry.archive_id {
         return Err(CoreError::new(
             "export_source_archive_changed",
@@ -2946,7 +3157,7 @@ pub fn export_conversations_to_file_in(
             "来源账号归档修订已更新，请刷新对话列表重新确认后再导出",
         ));
     }
-    if exp.source_data_domain.trim().is_empty() || exp.source_data_domain != actual_domain {
+    if !verify_data_domain_compatible(&exp.source_data_domain, &actual_domain) {
         return Err(CoreError::new(
             "export_source_data_domain_changed",
             "来源账号资料域与确认时不一致，导出请求已被拒绝",
@@ -3116,7 +3327,7 @@ pub fn import_conversations_with_target_identity(
         ));
     }
 
-    let dst_domain_for_lock = adapter.slot_data_domain(dst_slot);
+    let dst_domain_for_lock = adapter.slot_data_domain(store, dst_slot);
     let _target_lock = store.lock(
         &sync_target_domain_lock_name(manifest.id, &dst_domain_for_lock),
         Some("conversation_import_target"),
@@ -3152,8 +3363,8 @@ pub fn import_conversations_with_target_identity(
                 "目标槽位账号归档修订已变更，请刷新后重新导入",
             ));
     }
-    let target_domain = adapter.slot_data_domain(dst_slot);
-    if expected.data_domain.is_empty() || expected.data_domain != target_domain {
+    let target_domain = adapter.slot_data_domain(store, dst_slot);
+    if !verify_data_domain_compatible(expected.data_domain, &target_domain) {
         return Err(CoreError::new("sync_data_domain_changed", "会话导入目标资料域已变更"));
     }
 
@@ -3791,8 +4002,12 @@ impl AgentConversationAdapter for ChatGptConversationAdapter {
         "chatgpt"
     }
 
-    fn slot_data_domain(&self, slot: &str) -> String {
-        format!("codex_slot_workspace:{}", slot.to_ascii_lowercase())
+    fn slot_data_domain(&self, store: &StateStore, slot: &str) -> String {
+        let dir = encrypted_vault::container_root(store)
+            .join("codex-ws")
+            .join(slot.to_ascii_lowercase())
+            .join("sessions");
+        canonicalize_physical_data_domain(&dir.to_string_lossy())
     }
 
     fn is_target_view_readable(&self, _store: &StateStore, slot: &str) -> bool {
@@ -3866,7 +4081,7 @@ impl AgentConversationAdapter for ChatGptConversationAdapter {
         } else {
             None
         };
-        let domain = self.slot_data_domain(target_slot);
+        let domain = self.slot_data_domain(store, target_slot);
         let occupancy_conflict = mounted && !verified;
         if archive_digest.is_none() && active_digest.is_none() {
             return Ok(TargetWorkspaceProbe::Missing {
@@ -4106,7 +4321,10 @@ impl AgentConversationAdapter for ClaudeConversationAdapter {
         "claude"
     }
 
-    fn slot_data_domain(&self, slot: &str) -> String {
+    fn slot_data_domain(&self, store: &StateStore, slot: &str) -> String {
+        if let Some(dir) = crate::accounts::claude_slot_config_dir(&store.paths.home, slot) {
+            return canonicalize_physical_data_domain(&dir.join("projects").to_string_lossy());
+        }
         format!("claude_cli_slot_bucket:{}", slot.to_ascii_lowercase())
     }
 
@@ -4166,7 +4384,7 @@ impl AgentConversationAdapter for ClaudeConversationAdapter {
         let _custody = SlotCustodySwitchGuard::acquire(store, "claude");
         let primary_path = Self::slot_synced_file(store, target_slot, &safe_id)?;
         let (archive_digest, _) = probe_file_digest_strict(&primary_path, Some(target_archive_id))?;
-        let domain = self.slot_data_domain(target_slot);
+        let domain = self.slot_data_domain(store, target_slot);
         // The controlled CLI reads this slot's own config dir, so it is the only replica.
         let Some(archive_digest) = archive_digest else {
             return Ok(TargetWorkspaceProbe::Missing {
@@ -4230,8 +4448,14 @@ impl AgentConversationAdapter for AntigravityConversationAdapter {
         "antigravity"
     }
 
-    fn slot_data_domain(&self, slot: &str) -> String {
-        format!("antigravity_slot_cache:{}", slot.to_ascii_lowercase())
+    fn slot_data_domain(&self, store: &StateStore, slot: &str) -> String {
+        let dir = store
+            .paths
+            .base()
+            .join("runtime-cache/antigravity")
+            .join(slot.to_ascii_uppercase())
+            .join("conversations");
+        canonicalize_physical_data_domain(&dir.to_string_lossy())
     }
 
     fn is_target_view_readable(&self, _store: &StateStore, _slot: &str) -> bool {
@@ -4264,13 +4488,13 @@ impl AgentConversationAdapter for AntigravityConversationAdapter {
 
     fn inspect_target_workspace(
         &self,
-        _store: &StateStore,
+        store: &StateStore,
         target_slot: &str,
         _target_archive_id: &str,
         _target_local_conv_id: &str,
     ) -> Result<TargetWorkspaceProbe> {
         Ok(TargetWorkspaceProbe::Missing {
-            effective_data_domain: self.slot_data_domain(target_slot),
+            effective_data_domain: self.slot_data_domain(store, target_slot),
             active_mounted_for_target: false,
             active_identity_verified: false,
             supports_safe_append: false,
@@ -4868,6 +5092,55 @@ fn write_user_export_file_atomic(
 ) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+
+    if allow_overwrite {
+        // R92: Overwrite commit opens `dest` ONCE with `O_RDWR | O_NOFOLLOW` (no `O_CREAT`, no `O_TRUNC`
+        // before check), acquires `flock(LOCK_EX | LOCK_NB)`, verifies `fstat(fd)` against `expected_target`
+        // `(dev, ino, size, mtime_sec, mtime_nsec, S_ISREG, st_nlink == 1)`, and truncates + writes + fsyncs
+        // directly through that open file descriptor — eliminating the `fstat` -> `fs::rename` path TOCTOU window!
+        let Some(expected_target) = overwrite_target_identity else {
+            return Err(CoreError::new(
+                "missing_export_overwrite_target_identity",
+                "覆盖导出请求缺少确认时的目标文件身份",
+            ));
+        };
+        return match agent_watch_system::anchored_files::overwrite_verified_regular_file_in_place(
+            dest,
+            expected_target.dev,
+            expected_target.ino,
+            expected_target.size,
+            expected_target.mtime_sec,
+            expected_target.mtime_nsec,
+            bytes,
+        ) {
+            Ok(()) => Ok(()),
+            Err(agent_watch_system::anchored_files::VerifiedOverwriteError::SymlinkTarget) => {
+                Err(CoreError::new(
+                    "symlink_export_target_forbidden",
+                    "拒绝向符号链接路径写入会话导出文件",
+                ))
+            }
+            Err(agent_watch_system::anchored_files::VerifiedOverwriteError::TargetChanged) => {
+                Err(CoreError::new(
+                    "export_overwrite_target_changed",
+                    "待覆盖的目标导出文件在确认后已被替换或修改，已保护原文件并停止导出",
+                ))
+            }
+            Err(agent_watch_system::anchored_files::VerifiedOverwriteError::Busy) => {
+                Err(CoreError::new(
+                    "export_target_busy",
+                    "待覆盖的目标导出文件正被其他写入操作占用，已停止覆盖",
+                ))
+            }
+            Err(agent_watch_system::anchored_files::VerifiedOverwriteError::IoFailed) => {
+                Err(CoreError::new(
+                    "export_io_failed",
+                    "向已核验目标文件句柄写入会话导出内容失败",
+                ))
+            }
+        };
+    }
+
     let parent = dest
         .parent()
         .ok_or_else(|| CoreError::new("invalid_conversation_file_path", "导出文件缺少父目录"))?;
@@ -4889,55 +5162,34 @@ fn write_user_export_file_atomic(
         })?;
     drop(f);
 
-    if !allow_overwrite {
-        // R81: `link(2)` atomically fails with `AlreadyExists` in the kernel if ANY file or symlink
-        // exists at `dest` at commit time, guaranteeing zero accidental overwrite across TOCTOU windows!
-        match fs::hard_link(&tmp, dest) {
-            Ok(()) => {
-                let _ = fs::remove_file(&tmp);
-                return Ok(());
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(&tmp);
-                if fs::symlink_metadata(dest).is_ok_and(|m| m.file_type().is_symlink()) {
-                    return Err(CoreError::new(
-                        "symlink_export_target_forbidden",
-                        "拒绝向符号链接路径写入会话导出文件",
-                    ));
-                }
-                return Err(CoreError::new(
-                    "export_destination_exists_unconfirmed",
-                    "目标导出文件在提交前已被创建且未经覆盖确认，已保护既有文件并停止导出",
-                ));
-            }
-            Err(err) => {
-                let _ = fs::remove_file(&tmp);
-                return Err(CoreError::new(
-                    "export_io_failed",
-                    &format!("原子创建会话导出文件失败: {err}"),
-                ));
-            }
+    // R81: `link(2)` atomically fails with `AlreadyExists` in the kernel if ANY file or symlink
+    // exists at `dest` at commit time, guaranteeing zero accidental overwrite across TOCTOU windows!
+    match fs::hard_link(&tmp, dest) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp);
+            Ok(())
         }
-    }
-
-    let Some(expected_target) = overwrite_target_identity else {
-        let _ = fs::remove_file(&tmp);
-        return Err(CoreError::new(
-            "missing_export_overwrite_target_identity",
-            "覆盖导出请求缺少确认时的目标文件身份",
-        ));
-    };
-    let _verified_fd = match verify_export_overwrite_target_unchanged(dest, expected_target) {
-        Ok(fd) => fd,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            if fs::symlink_metadata(dest).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(CoreError::new(
+                    "symlink_export_target_forbidden",
+                    "拒绝向符号链接路径写入会话导出文件",
+                ));
+            }
+            Err(CoreError::new(
+                "export_destination_exists_unconfirmed",
+                "目标导出文件在提交前已被创建且未经覆盖确认，已保护既有文件并停止导出",
+            ))
+        }
         Err(err) => {
             let _ = fs::remove_file(&tmp);
-            return Err(err);
+            Err(CoreError::new(
+                "export_io_failed",
+                &format!("原子创建会话导出文件失败: {err}"),
+            ))
         }
-    };
-    fs::rename(&tmp, dest).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        CoreError::new("export_io_failed", &format!("提交会话导出文件失败: {e}"))
-    })
+    }
 }
 
 #[cfg(test)]
