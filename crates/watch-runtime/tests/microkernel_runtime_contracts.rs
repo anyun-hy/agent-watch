@@ -10,7 +10,10 @@ use agent_watch_core::{
     microkernel_catalog::{CatalogRegistry, PolicyValue},
     processes::ProcessRole,
     session::{self, Desktop},
-    vpn::{ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnObservation},
+    vpn::{
+        ObservationConsistency, ObservedField, UpstreamProtocol, VpnEpoch, VpnExpectation,
+        VpnObservation,
+    },
 };
 use agent_watch_runtime::{
     account_engine::{AccountTxStage, UnifiedSlotEngine},
@@ -171,6 +174,18 @@ fn t06_t43_scoped_policy_reevaluation_preserves_unaffected_permits_and_generatio
     cfg.enabled = true;
     cfg.guard_enabled = true;
     cfg.proxy_url = "http://127.0.0.1:7890".into();
+    cfg.vpn_expectation = Some(VpnExpectation {
+        configured: true,
+        proxy_mode: "tag".into(),
+        proxy_url: "http://127.0.0.1:7890".into(),
+        proxy_group: "GLOBAL".into(),
+        running_mode: Some("global".into()),
+        require_tun: Some(true),
+        require_system_proxy: None,
+        expected_node: Some("JP-01".into()),
+        expected_chain: vec![],
+        expected_rules_digest: None,
+    });
     cfg.expand_legacy_to_policy_cells(catalog);
 
     let cfg_store = ConfigStore {
@@ -223,20 +238,21 @@ fn t06_t43_scoped_policy_reevaluation_preserves_unaffected_permits_and_generatio
     .unwrap();
 
     // Activate Claude session & permit
+    let claude_proc =
+        BoundProcessToken::with_system_identity(4100, 501, 900, 1, ProcessRole::DesktopMain)
+            .with_audit_token([501, 501, 20, 501, 20, 4100, 0, 11]);
     let claude_sess: session::Session = serde_json::from_value(json!({
         "schema": 1,
         "state": "active",
         "session_id": "sess-claude-1",
         "baseline": {"ip": "106.154.12.10", "country": "JP", "observed_at": now, "source": "fixture"},
         "context_id": "ctx-jp-1",
+        "channel_processes_v1": [claude_proc.clone()],
     }))
     .unwrap();
     store
         .atomic_json(&store.paths.session_for("claude"), &json!(claude_sess))
         .unwrap();
-    let claude_proc =
-        BoundProcessToken::with_system_identity(4100, 501, 900, 1, ProcessRole::DesktopMain)
-            .with_audit_token([501, 501, 20, 501, 20, 4100, 0, 11]);
     let claude_desk = Desktop {
         pid: 4100,
         start_seconds: 900,
@@ -831,13 +847,29 @@ fn r0_r5_audit_regressions_history_preservation_passport_isolation_conflict_fork
     store.atomic_json(&store.paths.accounts().join("AA/profile/config.json"), &json!({
         "windowSizeWasSignedIn": true, "lastKnownAccountUuid": "fixture-aa"
     })).unwrap();
-    // Unbinding Claude Slot AA scrubs credentials but PRESERVES `projects/` conversation history!
+    // Unbinding Claude Slot AA scrubs credentials, PRESERVES `projects/` conversation files on disk,
+    // and enforces `ArchiveId` ownership isolation so unbound/reused Slot AA does not expose old archive's chats!
     fs::write(slot_aa_cli.join(".credentials.json"), r#"{"aa_tok":"scrub"}"#).unwrap();
     confirmed_unbind(&store, "claude", "AA", false).unwrap();
     assert!(!slot_aa_cli.join(".credentials.json").exists());
+    assert_eq!(
+        fs::read_dir(slot_aa_cli.join("projects/agent-watch-synced"))
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("jsonl"))
+            .count(),
+        1,
+        "unbinding Claude slot must preserve synced conversation JSONL files on disk"
+    );
     let aa_list_after_unbind =
         conversation_sync::list_slot_conversations(&store, "claude", "AA").unwrap();
-    assert_eq!(aa_list_after_unbind["conversations"].as_array().unwrap().len(), 1);
+    assert!(
+        aa_list_after_unbind["conversations"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "unbound slot must not expose retired archive's owned conversations"
+    );
 
     // 3. Real Codex rollout JSONL (`session_meta` line 1) + target edit conflict fork + post-switch auto-sync + Codex unbind history preservation!
     for (slot, account) in [(ChatGptSlot::A, "gpt-a"), (ChatGptSlot::B, "gpt-b")] {
