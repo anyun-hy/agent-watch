@@ -4891,16 +4891,68 @@ mod tests {
         );
         assert!(codex.join(".codex-global-state.json").is_file());
 
-        // Unbinding active Slot A preserves live `~/.codex/auth.json` & sessions untouched,
-        // removes archived capsule + `slot_passport`, and detaches `active_slot`.
+        // Unbinding active Slot A through the unified slot transaction engine preserves live
+        // `~/.codex/auth.json` & sessions untouched, retires archived capsule + `slot_passport`,
+        // and detaches `active_slot`.
+        struct NoopReadRunner;
+        impl crate::commands::ReadRunner for NoopReadRunner {
+            fn run(
+                &self,
+                _command: crate::commands::ReadCommand,
+                _input: &[u8],
+                _timeout: std::time::Duration,
+                _max_stdout: usize,
+            ) -> Result<crate::commands::Output> {
+                Ok(crate::commands::Output {
+                    status: 0,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+        let arc_a = crate::account_engine::UnifiedSlotEngine::record_slot_commit(
+            &store,
+            "chatgpt",
+            "A",
+            Some("alpha@example.com"),
+            Some("alpha@example.com"),
+            Some("Plus"),
+            true,
+        )
+        .unwrap();
         crate::slot_passport_store::bind_slot_passport(
             &store,
             "chatgpt",
             "A",
-            &json!({ "bound_ip": "106.154.12.34", "bound_country": "JP", "ip_policy": "exact_ip" }),
+            &json!({
+                "expected_archive_id": arc_a.archive_id,
+                "expected_archive_revision": arc_a.revision,
+                "expected_environment_revision": 0,
+                "bound_ip": "106.154.12.34",
+                "bound_country": "JP",
+                "ip_policy": "exact_ip"
+            }),
         )
         .unwrap();
-        let unb_a = unbind_chatgpt_slot(&store, Slot::A).unwrap();
+        let confirm_a =
+            crate::account_engine::UnifiedSlotEngine::prepare_destructive_confirmation(
+                &store,
+                &NoopReadRunner,
+                "chatgpt",
+                Some("A"),
+                "unbind_archive",
+                "archive_only",
+            )
+            .unwrap();
+        let unb_a = crate::account_engine::UnifiedSlotEngine::unbind_slot_with_confirmation(
+            &store,
+            &NoopReadRunner,
+            "chatgpt",
+            "A",
+            false,
+            &confirm_a,
+        )
+        .unwrap();
         assert_eq!(unb_a["status"], "ok");
         assert_eq!(unb_a["preserved_active_login"], true);
         assert_eq!(unb_a["passport_removed"], true);

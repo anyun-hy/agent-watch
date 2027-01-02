@@ -964,10 +964,12 @@ mod cli_target_contracts {
 
         assert!(parse(&["browser-launch", "--product", "claude", "--slot", "E", "--apply"]).is_ok());
         assert!(parse(&["browser-launch", "--product", "chatgpt", "--slot", "G", "--apply"]).is_ok());
+        assert!(parse(&["browser-launch", "--product", "claude", "--slot", "AAA", "--apply"]).is_ok());
+        assert!(parse(&["browser-launch", "--product", "chatgpt", "--slot", "ZZZZ", "--apply"]).is_ok());
 
         for bad in [
             &["browser-launch", "--product", "other", "--slot", "A", "--apply"][..],
-            &["browser-launch", "--product", "claude", "--slot", "AAA", "--apply"],
+            &["browser-launch", "--product", "claude", "--slot", "AAAAA", "--apply"],
             &["browser-launch", "--product", "claude", "--slot", "1", "--apply"],
             &["browser-launch", "--product", "claude", "--apply"],
             &["browser-launch", "--slot", "A", "--apply"],

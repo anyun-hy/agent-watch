@@ -201,7 +201,7 @@ class SwiftToRustService(unittest.TestCase):
 
     def test_export_binds_source_archive_digest_and_overwrite_confirmation(self):
         self.save_slot("A")
-        sessions = Path(self.home) / ".cache/io.darwin.webcache/codex-ws/a/sessions"
+        sessions = Path(self.home) / ".cache/io.darwin.prefetch/codex-ws/a/sessions"
         sessions.mkdir(parents=True, exist_ok=True)
         (sessions / "wire-export.jsonl").write_text(
             '{"id":"m1","role":"user","content":"Standalone export wire test"}\n',

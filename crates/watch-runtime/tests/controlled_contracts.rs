@@ -1106,11 +1106,25 @@ fn launch_reuses_fresh_online_detection_within_30m_with_zero_network_probes_and_
         )
         .unwrap();
 
+    let arc_b =
+        agent_watch_runtime::account_engine::UnifiedSlotEngine::record_slot_commit(
+            &fixture.storage,
+            "claude",
+            "B",
+            Some("slot-b"),
+            Some("b@example.com"),
+            None,
+            false,
+        )
+        .unwrap();
     agent_watch_runtime::slot_passport_store::bind_slot_passport(
         &fixture.storage,
         "claude",
         "B",
         &json!({
+            "expected_archive_id": arc_b.archive_id,
+            "expected_archive_revision": arc_b.revision,
+            "expected_environment_revision": 0,
             "ip_policy": "exact_ip",
             "bound_ip": "98.45.10.22",
             "bound_country": "US",

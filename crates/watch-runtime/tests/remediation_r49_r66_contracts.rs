@@ -3345,7 +3345,7 @@ fn r61_r63_r64_hidden_scope_preservation_partial_revoke_and_codex_external_swap_
         .unwrap();
     }
     set_conversations(&store, "chatgpt", true);
-    let ws_a = home.0.join(".cache/io.darwin.webcache/codex-ws/a/sessions");
+    let ws_a = home.0.join(".cache/io.darwin.prefetch/codex-ws/a/sessions");
     fs::create_dir_all(&ws_a).unwrap();
     fs::write(
         ws_a.join("conv-visible.jsonl"),
